@@ -10,7 +10,7 @@ const DEFAULTS = {
     revealHiddenZones: true,
     enhancedTheatreMode: true,
     enableInventorySearch: true,
-    sortInventoryByRarity: false, // CSS-order inventory tiles rarest first
+    sortInventoryByRarity: true,  // CSS-order inventory tiles rarest first
     enablePingIndicator: true,
     // Season Pass monitoring disabled — these don't work reliably and
     // cause problems, so the settings are turned off and hidden for all
@@ -22,6 +22,7 @@ const DEFAULTS = {
     // Re-run mode — personal "as live" archive playback
     rerunEnabled: false,
     rerunSeason: 's03',
+    rerunKnownSeasons: ['s01', 's02', 's03'], // last season list from the site's API (fallback until fetched)
     rerunAnchorVirtual: null,  // ms, show-time frame (see SDK archives module)
     rerunAnchorReal: null,     // epoch ms when the anchor was set
     rerunTickWhileAway: true,  // clock advances even when off the site

@@ -35,13 +35,29 @@ export const NOMINAL_CHUNK_MS = 16 * 60 * 1000;
 /**
  * Analyse a day's listing: typical chunk length (median spacing
  * between consecutive chunks — season chunking varies) and the
- * stream's typical byte rate (from full-length chunks). The byte
- * rate lets us spot chunks whose footage is much shorter than their
- * schedule slot (camera died mid-chunk) — start times alone can't
- * reveal that, but the file being far smaller than its neighbours can.
+ * stream's typical byte rate. The byte rate lets us spot chunks whose
+ * footage is much shorter than their schedule slot (camera died
+ * mid-chunk) — start times alone can't reveal that, but the file
+ * being far smaller than its neighbours can.
+ *
+ * Spacing is the primary signal, though. On a scheduled recorder
+ * (s03: a chunk every 15 min) a chunk whose successor starts exactly
+ * one slot later ran its full length whatever its bitrate — quiet or
+ * dark footage compresses to a third of a busy scene, which is far
+ * more than any slack can absorb, so judging those chunks by size
+ * flagged most of a day as dead air. Size is only consulted for
+ * chunks with irregular spacing (restart after an outage, short
+ * clip) or no successor, and on seasons with no regular grid at all
+ * (s01's motion-triggered clips).
  */
 function analyzeListing(videos) {
-    const result = { nominalChunkMs: NOMINAL_CHUNK_MS, bytesPerMs: null };
+    const result = {
+        nominalChunkMs: NOMINAL_CHUNK_MS,
+        medianSpacingMs: null,
+        bytesPerMs: null,
+        regularTolMs: 0,   // spacing within this of the median counts as a full slot
+        regularGrid: false, // most of the day is on a scheduled grid
+    };
     if (!Array.isArray(videos) || videos.length < 2) return result;
     const diffs = [];
     for (let i = 1; i < videos.length; i++) {
@@ -55,23 +71,38 @@ function analyzeListing(videos) {
     // focused player refines against real duration anyway. Capped so
     // a gappy day can't inflate the estimate absurdly.
     result.nominalChunkMs = Math.min(median + 5000, 2 * 3600000);
+    result.medianSpacingMs = median;
 
-    // Byte rate estimate. size/spacing equals the true byte rate only
-    // when a chunk is immediately followed by the next (back-to-back);
-    // any dead air between chunks makes the ratio undershoot. So take
-    // a high percentile of the ratios — on s03's uniform grid every
-    // pair is back-to-back and this converges on the real bitrate; on
-    // s01's motion-triggered clips the tight pairs reveal it.
-    const ratios = [];
+    // A chunk is "regular" when its successor starts one median slot
+    // later, give or take the seam jitter (a few seconds; scaled for
+    // long slots).
+    result.regularTolMs = Math.max(10000, median * 0.02);
+    const isRegular = (ms) => Math.abs(ms - median) <= result.regularTolMs;
+    const regularRatios = [];
+    const allRatios = [];
     for (let i = 1; i < videos.length; i++) {
         const size = videos[i - 1].size;
-        if (size && diffs[i - 1] >= 45000) {
-            ratios.push(size / diffs[i - 1]);
-        }
+        if (!size || diffs[i - 1] < 45000) continue;
+        const ratio = size / diffs[i - 1];
+        allRatios.push(ratio);
+        if (isRegular(diffs[i - 1])) regularRatios.push(ratio);
     }
-    if (ratios.length) {
-        ratios.sort((a, b) => a - b);
-        result.bytesPerMs = ratios[Math.floor((ratios.length - 1) * 0.9)];
+    result.regularGrid = regularRatios.length >= 3
+        && regularRatios.length >= diffs.length / 2;
+
+    if (result.regularGrid) {
+        // Full-slot chunks give the true byte rate directly; the median
+        // tracks the day's typical scene rather than its busiest.
+        regularRatios.sort((a, b) => a - b);
+        result.bytesPerMs = regularRatios[Math.floor(regularRatios.length / 2)];
+    } else if (allRatios.length) {
+        // No grid to lean on (motion-triggered clips): size/spacing
+        // equals the true byte rate only when a chunk is immediately
+        // followed by the next; dead air between clips makes the ratio
+        // undershoot, so take a high percentile — the tight pairs
+        // reveal the real bitrate.
+        allRatios.sort((a, b) => a - b);
+        result.bytesPerMs = allRatios[Math.floor((allRatios.length - 1) * 0.9)];
     }
     return result;
 }
@@ -79,14 +110,64 @@ function analyzeListing(videos) {
 // ── Season data (cached per loaded season) ──────────────────────────
 
 /**
- * Seasons the re-run supports. Extend as the site adds archives.
+ * Seasons the re-run offers, as { value, label } for the picker.
+ * This is the last list the site's API gave us (saved in settings),
+ * or the built-in default until a fetch has succeeded. The current
+ * season is always included so the picker can show it.
  */
-export const AVAILABLE_SEASONS = [
-    { value: 's01', label: 'Season 1' },
-    { value: 's03', label: 'Season 3' },
-];
+export function getAvailableSeasons() {
+    const known = getSetting('rerunKnownSeasons') || [];
+    const current = getSetting('rerunSeason');
+    const codes = known.includes(current) ? known : [...known, current].sort();
+    return codes.map(value => ({ value, label: seasonLabel(value) }));
+}
 
-let seasonRooms = [];   // room codes from the API
+function seasonLabel(season) {
+    const n = parseInt(String(season).replace(/^s/, ''), 10);
+    return isNaN(n) ? season : `Season ${n}`;
+}
+
+/**
+ * Ask the site which seasons have archives and save the answer.
+ * Resolves true if the saved list changed (the picker should be
+ * rebuilt), false if it didn't or the fetch failed.
+ */
+export async function refreshAvailableSeasons() {
+    const seasons = await archives.getSeasons();
+    if (!seasons.length) return false;
+    const known = getSetting('rerunKnownSeasons') || [];
+    if (seasons.length === known.length && seasons.every((s, i) => s === known[i])) return false;
+    updateSetting('rerunKnownSeasons', seasons);
+    return true;
+}
+
+// Grid order per season, matching the order the site shows the cameras
+// in on its own re-run grid. Only ORDERS what the API returns: a room
+// listed here but absent from the archive never appears, and a room
+// the archive has but this list doesn't goes at the end in API order.
+// Seasons with no entry keep the API's order.
+const SEASON_ROOM_ORDER = {
+    s02: [
+        'living-room', 'kitchen', 'lounge', 'bar', 'hallway-downstairs',
+        'hallway-upstairs', 'bedroom-1', 'bedroom-2', 'bedroom-3', 'the-bunk',
+        'attic', 'master-bathroom', 'upstairs-bathroom', 'downstairs-bathroom',
+        'dog-house', 'confessional',
+        'director', // on the site's grid but not in the archive (yet?)
+    ],
+};
+
+function orderRooms(season, rooms) {
+    const order = SEASON_ROOM_ORDER[season];
+    if (!order) return rooms;
+    const rank = (room) => {
+        const i = order.indexOf(room);
+        return i === -1 ? order.length : i;
+    };
+    // Array.prototype.sort is stable, so unlisted rooms keep API order
+    return rooms.slice().sort((a, b) => rank(a) - rank(b));
+}
+
+let seasonRooms = [];   // room codes from the API, in grid order
 let seasonDays = [];    // ISO dates, contiguous, index 0 = Day 1
 let loadedSeason = null; // which season the above belong to
 
@@ -111,7 +192,7 @@ export async function loadSeasonData() {
     }
     if (!days.length) return false;
 
-    seasonRooms = rooms;
+    seasonRooms = orderRooms(season, rooms);
     seasonDays = days;
     loadedSeason = season;
     return true;
@@ -406,19 +487,43 @@ export async function getRoomStateAt(room, timeMs) {
         return { status: 'no-signal', nextStartsAtMs: next };
     }
 
-    const chunk = archives.findChunkAt(videos, timeMs);
+    let chunk = archives.findChunkAt(videos, timeMs);
+    let listing = videos;
+    if (!chunk) {
+        // Before today's first chunk. Yesterday's last chunk may still
+        // be running — on s03 the 23:55 chunk covers until ~00:10, and
+        // judging it from today's listing alone showed every room as
+        // No Signal for the first ten minutes of each day.
+        const prevDay = seasonDays[seasonDays.indexOf(day) - 1];
+        if (prevDay) {
+            const prevVideos = await archives.getVideos(season, room, prevDay);
+            const prevChunk = archives.findChunkAt(prevVideos, timeMs);
+            if (prevChunk) {
+                prevChunk.nextStartsAtMs = archives.parseShowTime(videos[0].startsAt);
+                chunk = prevChunk;
+                listing = prevVideos;
+            }
+        }
+    }
     if (chunk) {
-        const { nominalChunkMs, bytesPerMs } = analyzeListing(videos);
+        const { nominalChunkMs, medianSpacingMs, bytesPerMs, regularTolMs, regularGrid } = analyzeListing(listing);
         const startMs = archives.parseShowTime(chunk.video.startsAt);
-        // Footage length estimated from file size and the listing's
-        // byte rate — the only way to see mid-slot dead air, and
-        // essential on seasons with motion-triggered clips (s01) where
-        // chunk spacing is mostly dead air. 20% + 5s slack absorbs VBR
-        // noise; the next chunk's start always caps it. Falls back to
-        // typical spacing when sizes are unavailable.
+        const spacingMs = chunk.nextStartsAtMs != null ? chunk.nextStartsAtMs - startMs : null;
+        const onSchedule = regularGrid && spacingMs != null
+            && Math.abs(spacingMs - medianSpacingMs) <= regularTolMs;
         let nominalEnd;
-        if (bytesPerMs && chunk.video.size) {
+        if (onSchedule) {
+            // Successor started right on the grid: the recorder ran the
+            // whole slot. Bitrate says nothing here.
+            nominalEnd = chunk.nextStartsAtMs;
+        } else if (bytesPerMs && chunk.video.size) {
+            // Irregular spacing (or last chunk of the day): footage
+            // length estimated from file size and the listing's byte
+            // rate — the only way to see mid-slot dead air. 20% + 5s
+            // slack absorbs VBR noise; the next chunk's start always
+            // caps it, and on a scheduled grid so does the slot length.
             nominalEnd = startMs + (chunk.video.size / bytesPerMs) * 1.2 + 5000;
+            if (regularGrid) nominalEnd = Math.min(nominalEnd, startMs + nominalChunkMs);
         } else {
             nominalEnd = startMs + nominalChunkMs;
         }

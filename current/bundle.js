@@ -5894,6 +5894,21 @@
     // ── API wrapper ─────────────────────────────────────────────────────
 
     /**
+     * List the seasons the site currently has archives enabled for.
+     * Public endpoint (no login needed). Only numbered seasons ('s01',
+     * 's02', ...) are returned — other archive kinds use different
+     * formats this module doesn't handle.
+     *
+     * @returns {Promise<string[]>} Season codes (e.g. 's01'), or [] on failure
+     */
+    function getSeasons() {
+      return cachedFetch('seasons', async () => {
+        const data = await apiGet('/archives/seasons');
+        return (data?.seasons || []).filter(s => /^s\d{2}$/.test(s));
+      }).then(r => r || []);
+    }
+
+    /**
      * List rooms that have archive footage for a season.
      *
      * @param {string} season - e.g. 's03'
@@ -12262,7 +12277,7 @@
         revealHiddenZones: true,
         enhancedTheatreMode: true,
         enableInventorySearch: true,
-        sortInventoryByRarity: false, // CSS-order inventory tiles rarest first
+        sortInventoryByRarity: true,  // CSS-order inventory tiles rarest first
         enablePingIndicator: true,
         // Season Pass monitoring disabled — these don't work reliably and
         // cause problems, so the settings are turned off and hidden for all
@@ -12274,6 +12289,7 @@
         // Re-run mode — personal "as live" archive playback
         rerunEnabled: false,
         rerunSeason: 's03',
+        rerunKnownSeasons: ['s01', 's02', 's03'], // last season list from the site's API (fallback until fetched)
         rerunAnchorVirtual: null,  // ms, show-time frame (see SDK archives module)
         rerunAnchorReal: null,     // epoch ms when the anchor was set
         rerunTickWhileAway: true,  // clock advances even when off the site
@@ -14234,13 +14250,29 @@
     /**
      * Analyse a day's listing: typical chunk length (median spacing
      * between consecutive chunks — season chunking varies) and the
-     * stream's typical byte rate (from full-length chunks). The byte
-     * rate lets us spot chunks whose footage is much shorter than their
-     * schedule slot (camera died mid-chunk) — start times alone can't
-     * reveal that, but the file being far smaller than its neighbours can.
+     * stream's typical byte rate. The byte rate lets us spot chunks whose
+     * footage is much shorter than their schedule slot (camera died
+     * mid-chunk) — start times alone can't reveal that, but the file
+     * being far smaller than its neighbours can.
+     *
+     * Spacing is the primary signal, though. On a scheduled recorder
+     * (s03: a chunk every 15 min) a chunk whose successor starts exactly
+     * one slot later ran its full length whatever its bitrate — quiet or
+     * dark footage compresses to a third of a busy scene, which is far
+     * more than any slack can absorb, so judging those chunks by size
+     * flagged most of a day as dead air. Size is only consulted for
+     * chunks with irregular spacing (restart after an outage, short
+     * clip) or no successor, and on seasons with no regular grid at all
+     * (s01's motion-triggered clips).
      */
     function analyzeListing(videos) {
-        const result = { nominalChunkMs: NOMINAL_CHUNK_MS, bytesPerMs: null };
+        const result = {
+            nominalChunkMs: NOMINAL_CHUNK_MS,
+            medianSpacingMs: null,
+            bytesPerMs: null,
+            regularTolMs: 0,   // spacing within this of the median counts as a full slot
+            regularGrid: false, // most of the day is on a scheduled grid
+        };
         if (!Array.isArray(videos) || videos.length < 2) return result;
         const diffs = [];
         for (let i = 1; i < videos.length; i++) {
@@ -14254,23 +14286,38 @@
         // focused player refines against real duration anyway. Capped so
         // a gappy day can't inflate the estimate absurdly.
         result.nominalChunkMs = Math.min(median + 5000, 2 * 3600000);
+        result.medianSpacingMs = median;
 
-        // Byte rate estimate. size/spacing equals the true byte rate only
-        // when a chunk is immediately followed by the next (back-to-back);
-        // any dead air between chunks makes the ratio undershoot. So take
-        // a high percentile of the ratios — on s03's uniform grid every
-        // pair is back-to-back and this converges on the real bitrate; on
-        // s01's motion-triggered clips the tight pairs reveal it.
-        const ratios = [];
+        // A chunk is "regular" when its successor starts one median slot
+        // later, give or take the seam jitter (a few seconds; scaled for
+        // long slots).
+        result.regularTolMs = Math.max(10000, median * 0.02);
+        const isRegular = (ms) => Math.abs(ms - median) <= result.regularTolMs;
+        const regularRatios = [];
+        const allRatios = [];
         for (let i = 1; i < videos.length; i++) {
             const size = videos[i - 1].size;
-            if (size && diffs[i - 1] >= 45000) {
-                ratios.push(size / diffs[i - 1]);
-            }
+            if (!size || diffs[i - 1] < 45000) continue;
+            const ratio = size / diffs[i - 1];
+            allRatios.push(ratio);
+            if (isRegular(diffs[i - 1])) regularRatios.push(ratio);
         }
-        if (ratios.length) {
-            ratios.sort((a, b) => a - b);
-            result.bytesPerMs = ratios[Math.floor((ratios.length - 1) * 0.9)];
+        result.regularGrid = regularRatios.length >= 3
+            && regularRatios.length >= diffs.length / 2;
+
+        if (result.regularGrid) {
+            // Full-slot chunks give the true byte rate directly; the median
+            // tracks the day's typical scene rather than its busiest.
+            regularRatios.sort((a, b) => a - b);
+            result.bytesPerMs = regularRatios[Math.floor(regularRatios.length / 2)];
+        } else if (allRatios.length) {
+            // No grid to lean on (motion-triggered clips): size/spacing
+            // equals the true byte rate only when a chunk is immediately
+            // followed by the next; dead air between clips makes the ratio
+            // undershoot, so take a high percentile — the tight pairs
+            // reveal the real bitrate.
+            allRatios.sort((a, b) => a - b);
+            result.bytesPerMs = allRatios[Math.floor((allRatios.length - 1) * 0.9)];
         }
         return result;
     }
@@ -14278,14 +14325,64 @@
     // ── Season data (cached per loaded season) ──────────────────────────
 
     /**
-     * Seasons the re-run supports. Extend as the site adds archives.
+     * Seasons the re-run offers, as { value, label } for the picker.
+     * This is the last list the site's API gave us (saved in settings),
+     * or the built-in default until a fetch has succeeded. The current
+     * season is always included so the picker can show it.
      */
-    const AVAILABLE_SEASONS = [
-        { value: 's01', label: 'Season 1' },
-        { value: 's03', label: 'Season 3' },
-    ];
+    function getAvailableSeasons() {
+        const known = getSetting('rerunKnownSeasons') || [];
+        const current = getSetting('rerunSeason');
+        const codes = known.includes(current) ? known : [...known, current].sort();
+        return codes.map(value => ({ value, label: seasonLabel(value) }));
+    }
 
-    let seasonRooms = [];   // room codes from the API
+    function seasonLabel(season) {
+        const n = parseInt(String(season).replace(/^s/, ''), 10);
+        return isNaN(n) ? season : `Season ${n}`;
+    }
+
+    /**
+     * Ask the site which seasons have archives and save the answer.
+     * Resolves true if the saved list changed (the picker should be
+     * rebuilt), false if it didn't or the fetch failed.
+     */
+    async function refreshAvailableSeasons() {
+        const seasons = await getSeasons();
+        if (!seasons.length) return false;
+        const known = getSetting('rerunKnownSeasons') || [];
+        if (seasons.length === known.length && seasons.every((s, i) => s === known[i])) return false;
+        updateSetting('rerunKnownSeasons', seasons);
+        return true;
+    }
+
+    // Grid order per season, matching the order the site shows the cameras
+    // in on its own re-run grid. Only ORDERS what the API returns: a room
+    // listed here but absent from the archive never appears, and a room
+    // the archive has but this list doesn't goes at the end in API order.
+    // Seasons with no entry keep the API's order.
+    const SEASON_ROOM_ORDER = {
+        s02: [
+            'living-room', 'kitchen', 'lounge', 'bar', 'hallway-downstairs',
+            'hallway-upstairs', 'bedroom-1', 'bedroom-2', 'bedroom-3', 'the-bunk',
+            'attic', 'master-bathroom', 'upstairs-bathroom', 'downstairs-bathroom',
+            'dog-house', 'confessional',
+            'director', // on the site's grid but not in the archive (yet?)
+        ],
+    };
+
+    function orderRooms(season, rooms) {
+        const order = SEASON_ROOM_ORDER[season];
+        if (!order) return rooms;
+        const rank = (room) => {
+            const i = order.indexOf(room);
+            return i === -1 ? order.length : i;
+        };
+        // Array.prototype.sort is stable, so unlisted rooms keep API order
+        return rooms.slice().sort((a, b) => rank(a) - rank(b));
+    }
+
+    let seasonRooms = [];   // room codes from the API, in grid order
     let seasonDays = [];    // ISO dates, contiguous, index 0 = Day 1
     let loadedSeason = null; // which season the above belong to
 
@@ -14310,7 +14407,7 @@
         }
         if (!days.length) return false;
 
-        seasonRooms = rooms;
+        seasonRooms = orderRooms(season, rooms);
         seasonDays = days;
         loadedSeason = season;
         return true;
@@ -14594,19 +14691,43 @@
             return { status: 'no-signal', nextStartsAtMs: next };
         }
 
-        const chunk = findChunkAt(videos, timeMs);
+        let chunk = findChunkAt(videos, timeMs);
+        let listing = videos;
+        if (!chunk) {
+            // Before today's first chunk. Yesterday's last chunk may still
+            // be running — on s03 the 23:55 chunk covers until ~00:10, and
+            // judging it from today's listing alone showed every room as
+            // No Signal for the first ten minutes of each day.
+            const prevDay = seasonDays[seasonDays.indexOf(day) - 1];
+            if (prevDay) {
+                const prevVideos = await getVideos(season, room, prevDay);
+                const prevChunk = findChunkAt(prevVideos, timeMs);
+                if (prevChunk) {
+                    prevChunk.nextStartsAtMs = parseShowTime(videos[0].startsAt);
+                    chunk = prevChunk;
+                    listing = prevVideos;
+                }
+            }
+        }
         if (chunk) {
-            const { nominalChunkMs, bytesPerMs } = analyzeListing(videos);
+            const { nominalChunkMs, medianSpacingMs, bytesPerMs, regularTolMs, regularGrid } = analyzeListing(listing);
             const startMs = parseShowTime(chunk.video.startsAt);
-            // Footage length estimated from file size and the listing's
-            // byte rate — the only way to see mid-slot dead air, and
-            // essential on seasons with motion-triggered clips (s01) where
-            // chunk spacing is mostly dead air. 20% + 5s slack absorbs VBR
-            // noise; the next chunk's start always caps it. Falls back to
-            // typical spacing when sizes are unavailable.
+            const spacingMs = chunk.nextStartsAtMs != null ? chunk.nextStartsAtMs - startMs : null;
+            const onSchedule = regularGrid && spacingMs != null
+                && Math.abs(spacingMs - medianSpacingMs) <= regularTolMs;
             let nominalEnd;
-            if (bytesPerMs && chunk.video.size) {
+            if (onSchedule) {
+                // Successor started right on the grid: the recorder ran the
+                // whole slot. Bitrate says nothing here.
+                nominalEnd = chunk.nextStartsAtMs;
+            } else if (bytesPerMs && chunk.video.size) {
+                // Irregular spacing (or last chunk of the day): footage
+                // length estimated from file size and the listing's byte
+                // rate — the only way to see mid-slot dead air. 20% + 5s
+                // slack absorbs VBR noise; the next chunk's start always
+                // caps it, and on a scheduled grid so does the slot length.
                 nominalEnd = startMs + (chunk.video.size / bytesPerMs) * 1.2 + 5000;
+                if (regularGrid) nominalEnd = Math.min(nominalEnd, startMs + nominalChunkMs);
             } else {
                 nominalEnd = startMs + nominalChunkMs;
             }
@@ -15356,6 +15477,20 @@
     const EDITOR_ID = 'ftl-rerun-zone-editor';
     const CUSTOM_ZONES_KEY = 'rerun-custom-zones';
     const HIDDEN_ZONES_KEY = 'rerun-hidden-zones';
+    // A season with built-in zones has two independent zone sets:
+    //   'default' — the built-ins (minus any the user removed) plus extra
+    //               zones the user traced on top (CUSTOM_ZONES_KEY)
+    //   'own'     — only the user's zones, no built-ins (OWN_ZONES_KEY)
+    // The 'own' set exists for people who traced a whole season themselves
+    // before the extension shipped defaults for it (see adoptNewDefaults).
+    const OWN_ZONES_KEY = 'rerun-own-zones';
+    const ZONE_SET_KEY = 'rerun-zone-set';                 // { season: 'own' }
+    const SEEN_DEFAULTS_KEY = 'rerun-zone-defaults-seen';  // [season, ...]
+    const CHOICE_PENDING_KEY = 'rerun-zone-choice-pending'; // { season: true }
+    // Seasons that already had built-ins before zone sets existed — zones
+    // users traced there were always additions on top of the defaults.
+    const LEGACY_DEFAULT_SEASONS = ['s01', 's03'];
+    const CHOICE_CLASS = 'ftl-rerun-zone-choice';
 
     // ── Zone data ───────────────────────────────────────────────────────
     // Keyed by season → room code → zones. points are [x, y] percentages
@@ -15410,6 +15545,83 @@
                 { points: [[8.660, 73.091], [44.491, 33.719], [43.896, 0.224], [0.198, -0.01], [0, 37.362], [1.123, 46.765]], target: 'bedroom-3' },
                 { points: [[82.041, 64.276], [44.755, 33.837], [44.160, 0.459], [92.354, -0.128]], target: 'hallway-up' },
                 { points: [[73.050, 99.769], [82.305, 64.394], [92.750, 0.694], [92.750, -0.01], [99.956, -0.01], [99.824, 99.769]], target: 'bedroom-1' },
+            ],
+        },
+        // s02 zones traced by BarryThePirate with the built-in zone editor.
+        s02: {
+            'living-room': [
+                { points: [[13.95, 42.755], [21.061, 37.211], [20.678, 34.196], [19.967, 32.64], [19.201, 24.957], [17.943, 11.439], [17.287, 0.353], [9.19, 0.353], [10.449, 15.232], [12.473, 34.78], [13.239, 39.059]], target: 'lounge' },
+                { points: [[45.952, 23.11], [45.952, 20.484], [45.569, 19.998], [45.46, 13.19], [45.295, 4.729], [45.35, 0.158], [40.7, 0.158], [40.755, 7.841], [40.919, 18.539], [41.028, 23.304], [41.302, 25.638]], target: 'lounge' },
+                { points: [[81.565, 99.745], [86.269, 88.172], [89.059, 80.1], [93.654, 64.734], [97.812, 46.742], [99.836, 36.628], [99.781, 99.647]], target: 'hallway-downstairs' },
+            ],
+            'lounge': [
+                { points: [[99.891, 48.784], [89.004, 81.558], [99.836, 79.613]], target: 'kitchen' },
+                { points: [[99.726, 80.878], [99.891, 99.939], [67.177, 99.745], [89.223, 82.823]], target: 'living-room' },
+                { points: [[67.287, 0.742], [65.7, 14.746], [68.764, 13.482], [72.484, 16.01], [73.195, 19.025], [72.046, 21.554], [71.28, 21.845], [69.694, 32.932], [68.162, 34.391], [65.481, 35.85], [61.707, 36.433], [57.877, 36.044], [52.298, 34.78], [53.228, 19.025], [52.024, 18.636], [52.133, 16.691], [53.009, 15.621], [54.869, 16.205], [57.877, 16.01], [59.628, -0.036]], target: 'bar' },
+                { points: [[66.319, 13.81], [67.912, 0.232], [71.703, 0.134], [78.187, 4.042], [74.78, 26.996], [71.648, 24.359], [71.868, 22.894], [73.736, 19.573], [73.901, 18.498], [73.022, 14.982], [69.286, 13.321]], target: 'downstairs-bathroom' },
+            ],
+            'bedroom-3': [
+                { points: [[83.862, 6.188], [82.276, 28.556], [80.963, 40.129], [79.814, 48.395], [87.746, 54.328], [89.989, 39.351], [91.685, 23.207], [92.505, 11.537]], target: 'hallway-upstairs' },
+                { points: [[97.429, 35.85], [98.906, 55.009], [99.289, 71.25], [98.031, 94.979], [97.429, 99.842], [80.963, 99.647], [83.698, 93.423], [87.582, 80.878], [90.755, 69.694], [93.107, 59.482], [95.569, 48.493]], target: 'master-bathroom' },
+                { points: [[51.915, 9.981], [56.838, 11.148], [56.4, 27.583], [51.477, 25.444]], target: 'confessional' },
+                { points: [[79.212, 3.465], [66.521, -0.036], [59.683, 0.353], [58.643, 34.877], [64.004, 38.962], [70.514, 43.046], [75.766, 46.645]], target: 'the-bunk' },
+            ],
+            'hallway-downstairs': [
+                { points: [[54.376, 89.728], [55.58, 37.892], [55.908, 1.714], [68.982, 3.854], [82.33, 7.841], [80.525, 41.49], [76.532, 71.347], [72.812, 88.755]], target: 'hallway-upstairs' },
+                { points: [[24.891, 99.745], [27.735, 89.339], [23.851, 88.269], [18.435, 86.227], [11.816, 83.309], [8.096, 81.169], [8.26, 0.45], [0.164, 0.547], [0.055, 99.745]], target: 'dog-house' },
+                { points: [[47.538, 99.745], [48.085, 91.965], [54.267, 92.548], [73.195, 90.895], [80.142, 90.117], [81.236, 99.745]], target: 'living-room' },
+            ],
+            'hallway-upstairs': [
+                { points: [[77.899, 99.55], [82.659, 88.561], [86.926, 74.751], [92.998, 50.438], [97.648, 19.025], [98.359, 19.414], [99.945, 25.346], [99.836, 99.356]], target: 'bedroom-3' },
+                { points: [[8.37, 50.34], [15.153, 44.019], [13.239, 30.306], [11.816, 19.609], [10.832, 5.604], [7.276, 7.549], [3.337, 11.05], [4.431, 24.179], [7.276, 45.381]], target: 'bedroom-1' },
+                { points: [[37.363, 44.797], [35.996, 0.742], [44.475, 0.839], [44.803, 25.249], [45.733, 52.674]], target: 'hallway-downstairs' },
+                { points: [[54.267, 95.952], [55.306, 70.569], [56.236, 47.812], [56.838, 16.788], [56.947, 3.854], [70.624, 9.105], [83.151, 14.454], [92.888, 21.165], [89.497, 46.548], [85.339, 65.998], [80.033, 84.768], [76.696, 94.299], [74.234, 99.939], [57.495, 99.647]], target: 'upstairs-bathroom' },
+                { points: [[46.061, 57.926], [51.204, 63.178], [51.039, 40.615], [50.93, 16.399], [51.094, 0.45], [45.077, 0.644], [45.295, 11.148], [45.295, 25.444], [45.569, 37.6]], target: 'attic' },
+                { points: [[1.368, 12.898], [0.109, 21.165], [0.055, 40.032], [4.923, 61.233], [11.105, 78.349], [15.153, 84.962], [9.354, 63.664], [6.893, 51.702], [4.705, 39.448], [2.626, 26.027]], target: 'bedroom-2' },
+            ],
+            'bedroom-1': [
+                { points: [[41.302, 50.438], [45.077, 48.395], [48.249, 46.45], [48.687, 27.583], [49.398, 4.729], [45.186, 4.632], [41.63, 4.34]], target: 'hallway-upstairs' },
+            ],
+            'bar': [
+                { points: [[62.199, 31.182], [64.168, 29.82], [65.208, 3.854], [63.074, 2.978]], target: 'living-room' },
+                { points: [[24.015, 44.991], [32.057, 41.296], [31.51, 26.805], [31.455, 13.482], [31.51, 6.285], [27.133, 6.868], [22.812, 7.646], [22.812, 22.234], [23.468, 36.044]], target: 'kitchen' },
+                { points: [[48.906, 36.239], [50, 1.52], [62.582, 2.589], [61.761, 31.279]], target: 'lounge' },
+                { points: [[46.389, 34.78], [47.155, 0.742], [40.153, 0.547], [40.153, 10.37], [39.989, 24.666], [39.989, 34.099], [39.825, 38.281]], target: 'living-room' },
+            ],
+            'kitchen': [
+                { points: [[74.234, 40.032], [84.19, 47.423], [87.418, 29.917], [89.114, 15.427], [89.88, 4.437], [82.768, 0.061], [77.79, 0.061], [76.805, 16.594], [75.383, 31.96]], target: 'dog-house' },
+                { points: [[19.037, 99.939], [14.825, 91.089], [11.597, 83.406], [7.44, 72.708], [3.775, 61.622], [0.109, 47.131], [0.109, 99.55]], target: 'bar' },
+            ],
+            'bedroom-2': [
+                { points: [[44.967, 2.492], [44.092, 40.323], [48.687, 37.892], [50, 3.367]], target: 'hallway-upstairs' },
+                { points: [[79.103, 48.006], [79.923, 42.171], [80.963, 35.266], [81.182, 33.029], [84.081, 34.78], [86.05, 36.142], [84.956, 44.116], [83.698, 51.41]], target: 'confessional' },
+            ],
+            'dog-house': [
+                { points: [[57.33, 53.161], [58.206, 41.004], [58.917, 24.568], [59.19, 13.093], [50.875, 11.634], [50.821, 28.945], [50.383, 48.687]], target: 'kitchen' },
+                { points: [[5.963, 72.708], [5.252, 67.749], [4.103, 59.968], [3.173, 52.285], [2.462, 45.964], [14.551, 37.892], [28.173, 55.3]], target: 'hallway-downstairs' },
+                { points: [[17.287, 40.81], [16.466, 29.626], [15.919, 18.15], [15.591, 7.549], [19.584, 6.188], [19.694, 16.594], [19.967, 25.346], [20.788, 39.545], [21.28, 45.964]], target: 'living-room' },
+                { points: [[4.65, 38.767], [0.547, 33.71], [4.595, 27.194], [4.705, 31.084], [11.324, 30.404], [11.214, 34.391], [4.759, 34.974]], target: 'hallway-upstairs' },
+            ],
+            'the-bunk': [
+                { points: [[24.289, 35.461], [30.088, 46.353], [32.385, 72.222], [27.243, 62.4]], target: 'confessional' },
+                { points: [[11.16, 18.247], [12.801, 35.072], [15.427, 53.939], [18.053, 67.554], [22.484, 85.546], [26.586, 99.745], [5.58, 99.55], [5.088, 93.423], [4.759, 81.072], [5.088, 69.888], [5.689, 57.634], [7.276, 43.338], [9.519, 28.556]], target: 'bedroom-3' },
+            ],
+            'confessional': [
+                { points: [[34.89, 99.866], [34.505, 36.764], [65.989, 36.178], [68.297, 99.963]], target: 'the-bunk' },
+                { points: [[2.088, 61.673], [9.451, 47.509], [9.56, 59.915], [19.78, 59.133], [20.22, 67.241], [9.89, 68.51], [10.11, 79.548]], target: 'bedroom-2' },
+                { points: [[89.451, 43.993], [97.857, 56.398], [90.44, 70.464], [90.33, 61.38], [80.44, 60.012], [80.33, 51.612], [89.945, 52.882]], target: 'bedroom-2' },
+            ],
+            'master-bathroom': [
+                { points: [[20.275, 99.866], [14.56, 87.851], [11.319, 79.451], [6.648, 66.264], [3.297, 52.979], [0, 36.764], [0.11, 99.866]], target: 'bedroom-3' },
+            ],
+            'upstairs-bathroom': [
+                { points: [[93.352, 99.866], [93.077, 0.134], [99.725, 0.037], [99.835, 99.67]], target: 'hallway-upstairs' },
+            ],
+            'downstairs-bathroom': [
+                { points: [[14.615, 99.963], [13.571, 96.447], [10.275, 83.162], [8.187, 70.366], [5.769, 53.272], [4.67, 42.039], [4.231, 31.001], [7.198, 43.602], [13.791, 65.873], [20.604, 83.846], [26.648, 96.056], [28.901, 99.963]], target: 'lounge' },
+            ],
+            'attic': [
+                { points: [[47.441, 24.934], [46.872, 0.247], [57.062, 0.079], [56.351, 15.919], [55.829, 25.945]], target: 'hallway-upstairs' },
             ],
         },
         // s03 zones traced by BarryThePirate with the built-in zone editor.
@@ -15539,6 +15751,38 @@
     let getSeason = () => getSetting('rerunSeason');
     let getRooms = getSeasonRooms;
     let getRoomStatus = null;
+    let isHostValid = null;
+    let onRelease = null;
+
+    /**
+     * Unbind from the current player and remove everything we put in it
+     * (zone overlay, editor toolbar, target form). Needed when the host
+     * element outlives its time as a player: the site's archive player
+     * promotes a grid tile's own element, so when the camera unfocuses the
+     * same element drops back into the grid — and anything left inside it
+     * shows up (and stays clickable) on the grid tile.
+     */
+    function releaseZones() {
+        resizeObserver?.disconnect();
+        resizeObserver = null;
+        videoEl$1?.removeEventListener('loadedmetadata', layoutZones);
+        if (playerEl$1) {
+            playerEl$1.querySelector(`#${CONTAINER_ID}`)?.remove();
+            playerEl$1.querySelector(`#${EDITOR_ID}`)?.remove();
+            playerEl$1.querySelector('.ftl-rerun-zone-form')?.remove();
+            playerEl$1.querySelector(`.${CHOICE_CLASS}`)?.remove();
+        }
+        const released = onRelease;
+        playerEl$1 = null;
+        videoEl$1 = null;
+        onNavigate = null;
+        currentRoom = null;
+        editing = false;
+        draftPoints = [];
+        isHostValid = null;
+        onRelease = null;
+        released?.();
+    }
 
     /**
      * Bind the zones module to a player. Call from the player builder —
@@ -15559,8 +15803,21 @@
      * @param {Function} [opts.getRoomStatus] - (roomCode) => display string
      *   ("● On Air" / "No Signal — 0:38" / '') for the hover label's
      *   status line; omit to hide the status line
+     * @param {Function} [opts.isHostValid] - () => false once the player
+     *   element has stopped being a player (checked on every layout pass,
+     *   which the ResizeObserver triggers when the element changes size);
+     *   the module then releases itself
+     * @param {Function} [opts.onRelease] - called after the module unbinds
+     *   from this player, so the host can clear its own markers
      */
     function initZones(player, video, navigate, opts = {}) {
+        // Re-binding to a different host: clean the old one up first, or
+        // its overlay is orphaned inside it.
+        if (playerEl$1 && playerEl$1 !== player) releaseZones();
+        adoptNewDefaults();
+        videoEl$1?.removeEventListener('loadedmetadata', layoutZones);
+        isHostValid = opts.isHostValid || null;
+        onRelease = opts.onRelease || null;
         playerEl$1 = player;
         videoEl$1 = video;
         onNavigate = navigate;
@@ -15598,6 +15855,7 @@
         currentRoom = room;
         if (editing) setZoneEditing(false);
         renderZones();
+        maybeAskZoneSet();
     }
 
     /**
@@ -15609,8 +15867,117 @@
 
     // ── Rendering ───────────────────────────────────────────────────────
 
+    function hasZones(seasonZones) {
+        return Object.values(seasonZones || {}).some(list => list?.length);
+    }
+
+    // Which zone set is showing for a season. Seasons without built-ins
+    // only have the one set (the user's zones under CUSTOM_ZONES_KEY).
+    function activeZoneSet(season) {
+        return SEASON_ZONES[season] && get(ZONE_SET_KEY, {})[season] === 'own' ? 'own' : 'default';
+    }
+
+    function setZoneSet(season, set$1) {
+        const sets = get(ZONE_SET_KEY, {});
+        if (set$1 === 'own') sets[season] = 'own'; else delete sets[season];
+        set(ZONE_SET_KEY, sets);
+        const pending = get(CHOICE_PENDING_KEY, {});
+        if (pending[season]) {
+            delete pending[season];
+            set(CHOICE_PENDING_KEY, pending);
+        }
+    }
+
+    // Storage key holding the user's zones for the active set
+    function userZonesKey() {
+        return activeZoneSet(getSeason()) === 'own' ? OWN_ZONES_KEY : CUSTOM_ZONES_KEY;
+    }
+
+    /**
+     * Notice seasons that have gained built-in zones since this install
+     * last looked. If the user had already traced that season themselves,
+     * their zones become the season's 'own' set and stay active — nothing
+     * changes on screen — and a one-time choice is queued (maybeAskZoneSet)
+     * so they can pick between theirs and the new defaults.
+     */
+    function adoptNewDefaults() {
+        const seen = get(SEEN_DEFAULTS_KEY, LEGACY_DEFAULT_SEASONS);
+        const fresh = Object.keys(SEASON_ZONES).filter(s => !seen.includes(s));
+        if (!fresh.length) return;
+        const allCustom = get(CUSTOM_ZONES_KEY, {});
+        const own = get(OWN_ZONES_KEY, {});
+        const sets = get(ZONE_SET_KEY, {});
+        const pending = get(CHOICE_PENDING_KEY, {});
+        let moved = false;
+        for (const season of fresh) {
+            if (!hasZones(allCustom[season])) continue;
+            own[season] = allCustom[season];
+            delete allCustom[season];
+            sets[season] = 'own';
+            pending[season] = true;
+            moved = true;
+        }
+        if (moved) {
+            // Write the copy before removing the original
+            set(OWN_ZONES_KEY, own);
+            set(ZONE_SET_KEY, sets);
+            set(CHOICE_PENDING_KEY, pending);
+            set(CUSTOM_ZONES_KEY, allCustom);
+        }
+        set(SEEN_DEFAULTS_KEY, [...seen, ...fresh]);
+    }
+
+    /**
+     * One-time choice for a season whose defaults arrived after the user
+     * had traced their own zones: use the defaults, or keep their own.
+     * Either way both sets are kept and the Zones editor can switch.
+     */
+    function maybeAskZoneSet() {
+        if (!playerEl$1 || !currentRoom || !getSetting('rerunClickableZones')) return;
+        const season = getSeason();
+        if (!get(CHOICE_PENDING_KEY, {})[season]) return;
+        if (playerEl$1.querySelector(`.${CHOICE_CLASS}`)) return;
+
+        const box = document.createElement('div');
+        box.className = CHOICE_CLASS;
+        box.style.cssText = `
+        position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+        display:flex; flex-direction:column; gap:10px; z-index:6; width:320px;
+        background:rgba(15,15,15,0.95); border:1px solid rgba(255,255,255,0.2);
+        border-radius:8px; padding:14px; font-size:13px; color:#eee;
+    `;
+        // Clicks in here must not reach the player underneath
+        box.addEventListener('click', e => e.stopPropagation());
+        const title = document.createElement('div');
+        title.style.fontWeight = 'bold';
+        title.textContent = `Season ${parseInt(season.replace(/^s/, ''), 10) || season} now has default clickable zones`;
+        const body = document.createElement('div');
+        body.textContent = 'You\'ve already traced your own zones for this season. Which would you like to use? '
+            + 'Yours are kept either way — you can switch any time from the Zones button.';
+
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;';
+        const choose = (set) => {
+            setZoneSet(season, set);
+            box.remove();
+            renderZones();
+        };
+        const mineBtn = document.createElement('button');
+        mineBtn.className = 'ftl-rerun-btn';
+        mineBtn.textContent = 'Keep Mine';
+        mineBtn.addEventListener('click', () => choose('own'));
+        const defaultBtn = document.createElement('button');
+        defaultBtn.className = 'ftl-rerun-btn';
+        defaultBtn.textContent = 'Use Defaults';
+        defaultBtn.addEventListener('click', () => choose('default'));
+        row.append(mineBtn, defaultBtn);
+
+        box.append(title, body, row);
+        playerEl$1.appendChild(box);
+    }
+
     function getCustomZones() {
-        return get(CUSTOM_ZONES_KEY, {});
+        return get(userZonesKey(), {});
     }
 
     function getHiddenZones() {
@@ -15627,7 +15994,8 @@
         if (!room || (!editing && !getSetting('rerunClickableZones'))) return [];
         const season = getSeason();
         const hidden = new Set(getHiddenZones()[season]?.[room] || []);
-        const builtIn = (SEASON_ZONES[season]?.[room] || []).filter(z => !hidden.has(zoneKey(z)));
+        const own = activeZoneSet(season) === 'own';
+        const builtIn = own ? [] : (SEASON_ZONES[season]?.[room] || []).filter(z => !hidden.has(zoneKey(z)));
         const custom = (getCustomZones()[season]?.[room] || []).map(z => ({ ...z, custom: true }));
         const zones = [...builtIn, ...custom];
         // Only offer rooms that exist in this season's archive
@@ -15781,15 +16149,39 @@
         const copyBtn = document.createElement('button');
         copyBtn.className = 'ftl-rerun-btn';
         copyBtn.textContent = 'Copy JSON';
-        copyBtn.title = 'Copy this season\'s zones (defaults + yours) to the clipboard';
+        copyBtn.title = 'Copy this season\'s zones, as currently shown, to the clipboard';
         copyBtn.addEventListener('click', () => copyZonesJson(copyBtn));
+
+        // Zone set switch — only for a season where the user has their
+        // own full set alongside the built-in defaults
+        const season = getSeason();
+        const own = activeZoneSet(season) === 'own';
+        let setBtn = null;
+        if (SEASON_ZONES[season] && (own || hasZones(get(OWN_ZONES_KEY, {})[season]))) {
+            setBtn = document.createElement('button');
+            setBtn.className = 'ftl-rerun-btn';
+            setBtn.textContent = own ? 'Use Default Zones' : 'Use My Zones';
+            setBtn.title = own
+                ? 'Showing the zones you traced. Switch to the built-in default zones (yours are kept)'
+                : 'Showing the built-in default zones. Switch to the zones you traced';
+            setBtn.addEventListener('click', () => {
+                setZoneSet(season, own ? 'default' : 'own');
+                playerEl$1?.querySelector(`.${CHOICE_CLASS}`)?.remove();
+                setZoneEditing(true); // rebuild the toolbar for the other set
+            });
+        }
 
         const resetBtn = document.createElement('button');
         resetBtn.className = 'ftl-rerun-btn';
-        resetBtn.textContent = 'Reset Room';
-        resetBtn.title = 'Restore this room\'s default zones and delete your custom ones';
+        resetBtn.textContent = own ? 'Clear Room' : 'Reset Room';
+        resetBtn.title = own
+            ? 'Delete the zones you traced for this room'
+            : 'Restore this room\'s default zones and delete your custom ones';
         resetBtn.addEventListener('click', () => {
-            if (confirm(`Reset ${formatRoomLabel(currentRoom)} to its default zones? Your custom zones for this room will be deleted.`)) {
+            const roomLabel = formatRoomLabel(currentRoom);
+            if (confirm(own
+                ? `Delete the zones you traced for ${roomLabel}?`
+                : `Reset ${roomLabel} to its default zones? Your custom zones for this room will be deleted.`)) {
                 resetRoomZones();
                 renderZones();
             }
@@ -15800,7 +16192,7 @@
         doneBtn.textContent = 'Done';
         doneBtn.addEventListener('click', () => setZoneEditing(false));
 
-        toolbar.append(hint, copyBtn, resetBtn, doneBtn);
+        toolbar.append(hint, ...(setBtn ? [setBtn] : []), copyBtn, resetBtn, doneBtn);
         playerEl$1.appendChild(toolbar);
     }
 
@@ -15975,7 +16367,7 @@
         custom[season] = custom[season] || {};
         custom[season][currentRoom] = custom[season][currentRoom] || [];
         custom[season][currentRoom].push({ points, target });
-        set(CUSTOM_ZONES_KEY, custom);
+        set(userZonesKey(), custom);
     }
 
     function deleteCustomZone(zone) {
@@ -15985,7 +16377,7 @@
         if (!list) return;
         const key = zoneKey(zone);
         custom[season][currentRoom] = list.filter(z => zoneKey(z) !== key);
-        set(CUSTOM_ZONES_KEY, custom);
+        set(userZonesKey(), custom);
     }
 
     function hideBuiltInZone(zone) {
@@ -16011,14 +16403,14 @@
         const custom = getCustomZones();
         if (custom[season]?.[currentRoom]) {
             delete custom[season][currentRoom];
-            set(CUSTOM_ZONES_KEY, custom);
+            set(userZonesKey(), custom);
         }
     }
 
     function copyZonesJson(button) {
         const season = getSeason();
         const merged = {};
-        const builtIn = SEASON_ZONES[season] || {};
+        const builtIn = activeZoneSet(season) === 'own' ? {} : (SEASON_ZONES[season] || {});
         const custom = getCustomZones()[season] || {};
         const hidden = getHiddenZones()[season] || {};
         for (const room of new Set([...Object.keys(builtIn), ...Object.keys(custom)])) {
@@ -16044,6 +16436,7 @@
      */
     function layoutZones() {
         if (!playerEl$1) return;
+        if (isHostValid && !isHostValid()) { releaseZones(); return; }
         const wrapper = playerEl$1.querySelector(`#${CONTAINER_ID}`);
         if (!wrapper) return;
         // Layout metrics, NOT getBoundingClientRect(): the site animates
@@ -16869,7 +17262,9 @@
 
     // ── Grid ────────────────────────────────────────────────────────────
 
-    // Same static-noise SVG the site's archive tiles use.
+    // Same static-noise SVG the site's archive tiles use. We deliberately
+    // drop the site's animate-archive-live-static class: its stepped jitter
+    // reads as flashing, so the noise stays still here.
     const NOISE_SVG = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='128' height='128' filter='url(%23n)'/%3E%3C/svg%3E`;
 
     function buildGrid() {
@@ -16905,7 +17300,7 @@
                 <img class="ftl-rerun-tile-thumb absolute inset-0 z-[1] w-full h-full object-cover" alt="">
                 <div class="ftl-rerun-tile-name absolute left-0 z-[3] text-light-text text-shadow-lg font-bold top-0 p-2 text-lg leading-none group-hover:text-link group-focus-visible:text-link"></div>
                 <div class="ftl-rerun-tile-noise absolute inset-0 z-[2] overflow-hidden bg-dark-800 pointer-events-none">
-                    <div class="absolute -top-32 -left-32 right-0 bottom-0 opacity-30 animate-archive-live-static" style="background-image: url(&quot;${NOISE_SVG}&quot;); background-size: 128px 128px;"></div>
+                    <div class="absolute -top-32 -left-32 right-0 bottom-0 opacity-30" style="background-image: url(&quot;${NOISE_SVG}&quot;); background-size: 128px 128px;"></div>
                     <div class="absolute inset-0 bg-dark-900/40"></div>
                 </div>
                 <div class="ftl-rerun-tile-center absolute inset-0 z-[2] flex flex-col items-center justify-center gap-1 px-2 text-center pointer-events-none">
@@ -17467,6 +17862,11 @@
     let els = null; // { activeBox, emptyBox, seasonEl, clockEl, pauseBtn, pauseFace }
     let seasonLoadRequested = false;
 
+    // Opens the Re-run settings tab. Supplied by modals.js (which imports
+    // this module) rather than imported, to avoid a circular import.
+    let openRerunSettings = null;
+    function setRerunSettingsOpener(fn) { openRerunSettings = fn; }
+
     // Compact icon button matching the site's small sidebar header buttons
     function headerButton(title, svg, variant, onClick) {
         const shells = {
@@ -17603,10 +18003,13 @@
         );
         activeBox.append(info, btnRow);
 
-        // Empty state, phrased like the site's "Nothing on the schedule yet."
+        // Empty state: one button straight to the Re-run settings tab,
+        // where the start point is picked
         const emptyBox = document.createElement('div');
-        emptyBox.className = 'px-1 py-3 text-center text-light-text/90 text-xs select-none';
-        emptyBox.textContent = 'No re-run set. Press E and open the Re-run tab to start one.';
+        emptyBox.className = 'flex p-0.5';
+        emptyBox.appendChild(smallTextButton('Start a Re-run', 'secondary', () => {
+            openRerunSettings?.();
+        }));
 
         inner.append(activeBox, emptyBox);
         content.appendChild(inner);
@@ -17994,6 +18397,8 @@
         openSettingsModalInternal();
     }
 
+    setRerunSettingsOpener(() => openSettingsModalToTab('rerun'));
+
     function openSettingsModalToTab(tabName, logType = null) {
         pendingTab = tabName;
         pendingLog = logType;
@@ -18157,9 +18562,7 @@
                 <div class="text-sm font-medium mb-1 opacity-75">Start Point</div>
                 <div class="text-xs opacity-40 mb-2">Pick a season, day, and time (show time, US Eastern). The re-run plays forward from there in real time.</div>
                 <select data-ftl-rerun-season class="font-regular text-md leading-none w-full h-[32px] p-1 mb-1 shadow-md shadow-dark/15 rounded-md bg-gradient-to-t border-1 text-light-text text-shadow-input focus:shadow-lg focus-visible:outline-1 focus-visible:outline-tertiary from-dark-500 via-dark-500 to-dark-600 border-light/50 outline-1 outline-dark/25">
-                    ${AVAILABLE_SEASONS.map(s =>
-        `<option class="bg-dark text-light-text" value="${s.value}" ${getSetting('rerunSeason') === s.value ? 'selected' : ''}>${s.label}</option>`
-    ).join('')}
+                    ${seasonOptionsHtml()}
                 </select>
                 <div class="flex gap-1 items-center">
                     <select data-ftl-rerun-day class="font-regular text-md leading-none w-full h-[32px] p-1 shadow-md shadow-dark/15 rounded-md bg-gradient-to-t border-1 text-light-text text-shadow-input focus:shadow-lg focus-visible:outline-1 focus-visible:outline-tertiary from-dark-500 via-dark-500 to-dark-600 border-light/50 outline-1 outline-dark/25">
@@ -18559,6 +18962,12 @@
     // Start Point time picker while the settings modal is open.
     let refreshRerunClockMode = null;
 
+    function seasonOptionsHtml() {
+        return getAvailableSeasons().map(s =>
+            `<option class="bg-dark text-light-text" value="${s.value}" ${getSetting('rerunSeason') === s.value ? 'selected' : ''}>${s.label}</option>`
+        ).join('');
+    }
+
     function wireUpRerun(contentArea) {
         const seasonSelect = contentArea.querySelector('[data-ftl-rerun-season]');
         const daySelect = contentArea.querySelector('[data-ftl-rerun-day]');
@@ -18639,6 +19048,12 @@
             });
         }
         populateDays();
+
+        // The season list comes from the site's API; the markup above was
+        // built from the last saved list, so rebuild only if it changed.
+        refreshAvailableSeasons().then((changed) => {
+            if (changed && seasonSelect?.isConnected) seasonSelect.innerHTML = seasonOptionsHtml();
+        });
 
         // Switching season clears the anchor (day/time don't carry over)
         // and closes any open player until a new start point is picked.
@@ -19015,20 +19430,32 @@
         // The personal re-run overlay owns the zones module while open.
         if (document.getElementById('ftl-rerun-overlay')) return;
         const cam = findFocusedCamera();
-        if (!cam) return;
+        // Nothing focused any more: the element we were bound to has gone
+        // back to being a grid tile, so take our zones out of it.
+        if (!cam) { if (boundRoot) releaseZones(); return; }
         const info = detectSeasonRoom(cam);
         if (!info) return;
         const state = `${info.room}:${cam.video ? 'v' : 'n'}`;
         if (boundRoot === cam.root
             && (cam.root.dataset.ftlZones === state
                 || cam.root.dataset.ftlZones === `${info.room}:v`)) return;
-        cam.root.dataset.ftlZones = state;
-        boundRoot = cam.root;
+        const root = cam.root;
+        root.dataset.ftlZones = state;
+        boundRoot = root;
         ensureRooms(info.season);
         initZones(cam.root, cam.video, navigate, {
             getSeason: () => info.season,
             getRooms: () => (roomsSeason === info.season ? roomsCache : []),
             buttonMount: findControlsMount(),
+            // The focused camera is the grid tile's own element, promoted
+            // into a fixed wrapper. Unfocusing (back button, Esc, switching
+            // room) drops it back into the grid and resizes it, which is
+            // when this gets checked.
+            isHostValid: () => !!root.closest('div.fixed'),
+            onRelease: () => {
+                delete root.dataset.ftlZones;
+                if (boundRoot === root) boundRoot = null;
+            },
         });
         setZonesRoom(info.room);
     }
@@ -19668,7 +20095,7 @@
         // ── Startup toast ───────────────────────────────────────────────
 
         notify('FTL Extended loaded!', {
-            description: 'v2.4.1',
+            description: 'v2.4.2',
             type: 'success',
             duration: 3000,
         });

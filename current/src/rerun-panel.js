@@ -34,6 +34,11 @@ let interval = null;
 let els = null; // { activeBox, emptyBox, seasonEl, clockEl, pauseBtn, pauseFace }
 let seasonLoadRequested = false;
 
+// Opens the Re-run settings tab. Supplied by modals.js (which imports
+// this module) rather than imported, to avoid a circular import.
+let openRerunSettings = null;
+export function setRerunSettingsOpener(fn) { openRerunSettings = fn; }
+
 // Compact icon button matching the site's small sidebar header buttons
 function headerButton(title, svg, variant, onClick) {
     const shells = {
@@ -170,10 +175,13 @@ function buildPanel() {
     );
     activeBox.append(info, btnRow);
 
-    // Empty state, phrased like the site's "Nothing on the schedule yet."
+    // Empty state: one button straight to the Re-run settings tab,
+    // where the start point is picked
     const emptyBox = document.createElement('div');
-    emptyBox.className = 'px-1 py-3 text-center text-light-text/90 text-xs select-none';
-    emptyBox.textContent = 'No re-run set. Press E and open the Re-run tab to start one.';
+    emptyBox.className = 'flex p-0.5';
+    emptyBox.appendChild(smallTextButton('Start a Re-run', 'secondary', () => {
+        openRerunSettings?.();
+    }));
 
     inner.append(activeBox, emptyBox);
     content.appendChild(inner);

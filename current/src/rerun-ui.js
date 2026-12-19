@@ -817,7 +817,9 @@ function renderClocks() {
 
 // ── Grid ────────────────────────────────────────────────────────────
 
-// Same static-noise SVG the site's archive tiles use.
+// Same static-noise SVG the site's archive tiles use. We deliberately
+// drop the site's animate-archive-live-static class: its stepped jitter
+// reads as flashing, so the noise stays still here.
 const NOISE_SVG = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='128' height='128' filter='url(%23n)'/%3E%3C/svg%3E`;
 
 function buildGrid() {
@@ -853,7 +855,7 @@ function buildGrid() {
                 <img class="ftl-rerun-tile-thumb absolute inset-0 z-[1] w-full h-full object-cover" alt="">
                 <div class="ftl-rerun-tile-name absolute left-0 z-[3] text-light-text text-shadow-lg font-bold top-0 p-2 text-lg leading-none group-hover:text-link group-focus-visible:text-link"></div>
                 <div class="ftl-rerun-tile-noise absolute inset-0 z-[2] overflow-hidden bg-dark-800 pointer-events-none">
-                    <div class="absolute -top-32 -left-32 right-0 bottom-0 opacity-30 animate-archive-live-static" style="background-image: url(&quot;${NOISE_SVG}&quot;); background-size: 128px 128px;"></div>
+                    <div class="absolute -top-32 -left-32 right-0 bottom-0 opacity-30" style="background-image: url(&quot;${NOISE_SVG}&quot;); background-size: 128px 128px;"></div>
                     <div class="absolute inset-0 bg-dark-900/40"></div>
                 </div>
                 <div class="ftl-rerun-tile-center absolute inset-0 z-[2] flex flex-col items-center justify-center gap-1 px-2 text-center pointer-events-none">

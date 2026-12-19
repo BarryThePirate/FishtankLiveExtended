@@ -25,6 +25,20 @@ const CONTAINER_ID = 'ftl-rerun-zones';
 const EDITOR_ID = 'ftl-rerun-zone-editor';
 const CUSTOM_ZONES_KEY = 'rerun-custom-zones';
 const HIDDEN_ZONES_KEY = 'rerun-hidden-zones';
+// A season with built-in zones has two independent zone sets:
+//   'default' — the built-ins (minus any the user removed) plus extra
+//               zones the user traced on top (CUSTOM_ZONES_KEY)
+//   'own'     — only the user's zones, no built-ins (OWN_ZONES_KEY)
+// The 'own' set exists for people who traced a whole season themselves
+// before the extension shipped defaults for it (see adoptNewDefaults).
+const OWN_ZONES_KEY = 'rerun-own-zones';
+const ZONE_SET_KEY = 'rerun-zone-set';                 // { season: 'own' }
+const SEEN_DEFAULTS_KEY = 'rerun-zone-defaults-seen';  // [season, ...]
+const CHOICE_PENDING_KEY = 'rerun-zone-choice-pending'; // { season: true }
+// Seasons that already had built-ins before zone sets existed — zones
+// users traced there were always additions on top of the defaults.
+const LEGACY_DEFAULT_SEASONS = ['s01', 's03'];
+const CHOICE_CLASS = 'ftl-rerun-zone-choice';
 
 // ── Zone data ───────────────────────────────────────────────────────
 // Keyed by season → room code → zones. points are [x, y] percentages
@@ -79,6 +93,83 @@ const SEASON_ZONES = {
             { points: [[8.660, 73.091], [44.491, 33.719], [43.896, 0.224], [0.198, -0.010], [0, 37.362], [1.123, 46.765]], target: 'bedroom-3' },
             { points: [[82.041, 64.276], [44.755, 33.837], [44.160, 0.459], [92.354, -0.128]], target: 'hallway-up' },
             { points: [[73.050, 99.769], [82.305, 64.394], [92.750, 0.694], [92.750, -0.010], [99.956, -0.010], [99.824, 99.769]], target: 'bedroom-1' },
+        ],
+    },
+    // s02 zones traced by BarryThePirate with the built-in zone editor.
+    s02: {
+        'living-room': [
+            { points: [[13.95, 42.755], [21.061, 37.211], [20.678, 34.196], [19.967, 32.64], [19.201, 24.957], [17.943, 11.439], [17.287, 0.353], [9.19, 0.353], [10.449, 15.232], [12.473, 34.78], [13.239, 39.059]], target: 'lounge' },
+            { points: [[45.952, 23.11], [45.952, 20.484], [45.569, 19.998], [45.46, 13.19], [45.295, 4.729], [45.35, 0.158], [40.7, 0.158], [40.755, 7.841], [40.919, 18.539], [41.028, 23.304], [41.302, 25.638]], target: 'lounge' },
+            { points: [[81.565, 99.745], [86.269, 88.172], [89.059, 80.1], [93.654, 64.734], [97.812, 46.742], [99.836, 36.628], [99.781, 99.647]], target: 'hallway-downstairs' },
+        ],
+        'lounge': [
+            { points: [[99.891, 48.784], [89.004, 81.558], [99.836, 79.613]], target: 'kitchen' },
+            { points: [[99.726, 80.878], [99.891, 99.939], [67.177, 99.745], [89.223, 82.823]], target: 'living-room' },
+            { points: [[67.287, 0.742], [65.7, 14.746], [68.764, 13.482], [72.484, 16.01], [73.195, 19.025], [72.046, 21.554], [71.28, 21.845], [69.694, 32.932], [68.162, 34.391], [65.481, 35.85], [61.707, 36.433], [57.877, 36.044], [52.298, 34.78], [53.228, 19.025], [52.024, 18.636], [52.133, 16.691], [53.009, 15.621], [54.869, 16.205], [57.877, 16.01], [59.628, -0.036]], target: 'bar' },
+            { points: [[66.319, 13.81], [67.912, 0.232], [71.703, 0.134], [78.187, 4.042], [74.78, 26.996], [71.648, 24.359], [71.868, 22.894], [73.736, 19.573], [73.901, 18.498], [73.022, 14.982], [69.286, 13.321]], target: 'downstairs-bathroom' },
+        ],
+        'bedroom-3': [
+            { points: [[83.862, 6.188], [82.276, 28.556], [80.963, 40.129], [79.814, 48.395], [87.746, 54.328], [89.989, 39.351], [91.685, 23.207], [92.505, 11.537]], target: 'hallway-upstairs' },
+            { points: [[97.429, 35.85], [98.906, 55.009], [99.289, 71.25], [98.031, 94.979], [97.429, 99.842], [80.963, 99.647], [83.698, 93.423], [87.582, 80.878], [90.755, 69.694], [93.107, 59.482], [95.569, 48.493]], target: 'master-bathroom' },
+            { points: [[51.915, 9.981], [56.838, 11.148], [56.4, 27.583], [51.477, 25.444]], target: 'confessional' },
+            { points: [[79.212, 3.465], [66.521, -0.036], [59.683, 0.353], [58.643, 34.877], [64.004, 38.962], [70.514, 43.046], [75.766, 46.645]], target: 'the-bunk' },
+        ],
+        'hallway-downstairs': [
+            { points: [[54.376, 89.728], [55.58, 37.892], [55.908, 1.714], [68.982, 3.854], [82.33, 7.841], [80.525, 41.49], [76.532, 71.347], [72.812, 88.755]], target: 'hallway-upstairs' },
+            { points: [[24.891, 99.745], [27.735, 89.339], [23.851, 88.269], [18.435, 86.227], [11.816, 83.309], [8.096, 81.169], [8.26, 0.45], [0.164, 0.547], [0.055, 99.745]], target: 'dog-house' },
+            { points: [[47.538, 99.745], [48.085, 91.965], [54.267, 92.548], [73.195, 90.895], [80.142, 90.117], [81.236, 99.745]], target: 'living-room' },
+        ],
+        'hallway-upstairs': [
+            { points: [[77.899, 99.55], [82.659, 88.561], [86.926, 74.751], [92.998, 50.438], [97.648, 19.025], [98.359, 19.414], [99.945, 25.346], [99.836, 99.356]], target: 'bedroom-3' },
+            { points: [[8.37, 50.34], [15.153, 44.019], [13.239, 30.306], [11.816, 19.609], [10.832, 5.604], [7.276, 7.549], [3.337, 11.05], [4.431, 24.179], [7.276, 45.381]], target: 'bedroom-1' },
+            { points: [[37.363, 44.797], [35.996, 0.742], [44.475, 0.839], [44.803, 25.249], [45.733, 52.674]], target: 'hallway-downstairs' },
+            { points: [[54.267, 95.952], [55.306, 70.569], [56.236, 47.812], [56.838, 16.788], [56.947, 3.854], [70.624, 9.105], [83.151, 14.454], [92.888, 21.165], [89.497, 46.548], [85.339, 65.998], [80.033, 84.768], [76.696, 94.299], [74.234, 99.939], [57.495, 99.647]], target: 'upstairs-bathroom' },
+            { points: [[46.061, 57.926], [51.204, 63.178], [51.039, 40.615], [50.93, 16.399], [51.094, 0.45], [45.077, 0.644], [45.295, 11.148], [45.295, 25.444], [45.569, 37.6]], target: 'attic' },
+            { points: [[1.368, 12.898], [0.109, 21.165], [0.055, 40.032], [4.923, 61.233], [11.105, 78.349], [15.153, 84.962], [9.354, 63.664], [6.893, 51.702], [4.705, 39.448], [2.626, 26.027]], target: 'bedroom-2' },
+        ],
+        'bedroom-1': [
+            { points: [[41.302, 50.438], [45.077, 48.395], [48.249, 46.45], [48.687, 27.583], [49.398, 4.729], [45.186, 4.632], [41.63, 4.34]], target: 'hallway-upstairs' },
+        ],
+        'bar': [
+            { points: [[62.199, 31.182], [64.168, 29.82], [65.208, 3.854], [63.074, 2.978]], target: 'living-room' },
+            { points: [[24.015, 44.991], [32.057, 41.296], [31.51, 26.805], [31.455, 13.482], [31.51, 6.285], [27.133, 6.868], [22.812, 7.646], [22.812, 22.234], [23.468, 36.044]], target: 'kitchen' },
+            { points: [[48.906, 36.239], [50, 1.52], [62.582, 2.589], [61.761, 31.279]], target: 'lounge' },
+            { points: [[46.389, 34.78], [47.155, 0.742], [40.153, 0.547], [40.153, 10.37], [39.989, 24.666], [39.989, 34.099], [39.825, 38.281]], target: 'living-room' },
+        ],
+        'kitchen': [
+            { points: [[74.234, 40.032], [84.19, 47.423], [87.418, 29.917], [89.114, 15.427], [89.88, 4.437], [82.768, 0.061], [77.79, 0.061], [76.805, 16.594], [75.383, 31.96]], target: 'dog-house' },
+            { points: [[19.037, 99.939], [14.825, 91.089], [11.597, 83.406], [7.44, 72.708], [3.775, 61.622], [0.109, 47.131], [0.109, 99.55]], target: 'bar' },
+        ],
+        'bedroom-2': [
+            { points: [[44.967, 2.492], [44.092, 40.323], [48.687, 37.892], [50, 3.367]], target: 'hallway-upstairs' },
+            { points: [[79.103, 48.006], [79.923, 42.171], [80.963, 35.266], [81.182, 33.029], [84.081, 34.78], [86.05, 36.142], [84.956, 44.116], [83.698, 51.41]], target: 'confessional' },
+        ],
+        'dog-house': [
+            { points: [[57.33, 53.161], [58.206, 41.004], [58.917, 24.568], [59.19, 13.093], [50.875, 11.634], [50.821, 28.945], [50.383, 48.687]], target: 'kitchen' },
+            { points: [[5.963, 72.708], [5.252, 67.749], [4.103, 59.968], [3.173, 52.285], [2.462, 45.964], [14.551, 37.892], [28.173, 55.3]], target: 'hallway-downstairs' },
+            { points: [[17.287, 40.81], [16.466, 29.626], [15.919, 18.15], [15.591, 7.549], [19.584, 6.188], [19.694, 16.594], [19.967, 25.346], [20.788, 39.545], [21.28, 45.964]], target: 'living-room' },
+            { points: [[4.65, 38.767], [0.547, 33.71], [4.595, 27.194], [4.705, 31.084], [11.324, 30.404], [11.214, 34.391], [4.759, 34.974]], target: 'hallway-upstairs' },
+        ],
+        'the-bunk': [
+            { points: [[24.289, 35.461], [30.088, 46.353], [32.385, 72.222], [27.243, 62.4]], target: 'confessional' },
+            { points: [[11.16, 18.247], [12.801, 35.072], [15.427, 53.939], [18.053, 67.554], [22.484, 85.546], [26.586, 99.745], [5.58, 99.55], [5.088, 93.423], [4.759, 81.072], [5.088, 69.888], [5.689, 57.634], [7.276, 43.338], [9.519, 28.556]], target: 'bedroom-3' },
+        ],
+        'confessional': [
+            { points: [[34.89, 99.866], [34.505, 36.764], [65.989, 36.178], [68.297, 99.963]], target: 'the-bunk' },
+            { points: [[2.088, 61.673], [9.451, 47.509], [9.56, 59.915], [19.78, 59.133], [20.22, 67.241], [9.89, 68.51], [10.11, 79.548]], target: 'bedroom-2' },
+            { points: [[89.451, 43.993], [97.857, 56.398], [90.44, 70.464], [90.33, 61.38], [80.44, 60.012], [80.33, 51.612], [89.945, 52.882]], target: 'bedroom-2' },
+        ],
+        'master-bathroom': [
+            { points: [[20.275, 99.866], [14.56, 87.851], [11.319, 79.451], [6.648, 66.264], [3.297, 52.979], [0, 36.764], [0.11, 99.866]], target: 'bedroom-3' },
+        ],
+        'upstairs-bathroom': [
+            { points: [[93.352, 99.866], [93.077, 0.134], [99.725, 0.037], [99.835, 99.67]], target: 'hallway-upstairs' },
+        ],
+        'downstairs-bathroom': [
+            { points: [[14.615, 99.963], [13.571, 96.447], [10.275, 83.162], [8.187, 70.366], [5.769, 53.272], [4.67, 42.039], [4.231, 31.001], [7.198, 43.602], [13.791, 65.873], [20.604, 83.846], [26.648, 96.056], [28.901, 99.963]], target: 'lounge' },
+        ],
+        'attic': [
+            { points: [[47.441, 24.934], [46.872, 0.247], [57.062, 0.079], [56.351, 15.919], [55.829, 25.945]], target: 'hallway-upstairs' },
         ],
     },
     // s03 zones traced by BarryThePirate with the built-in zone editor.
@@ -208,6 +299,38 @@ let draftPoints = [];
 let getSeason = () => getSetting('rerunSeason');
 let getRooms = getSeasonRooms;
 let getRoomStatus = null;
+let isHostValid = null;
+let onRelease = null;
+
+/**
+ * Unbind from the current player and remove everything we put in it
+ * (zone overlay, editor toolbar, target form). Needed when the host
+ * element outlives its time as a player: the site's archive player
+ * promotes a grid tile's own element, so when the camera unfocuses the
+ * same element drops back into the grid — and anything left inside it
+ * shows up (and stays clickable) on the grid tile.
+ */
+export function releaseZones() {
+    resizeObserver?.disconnect();
+    resizeObserver = null;
+    videoEl?.removeEventListener('loadedmetadata', layoutZones);
+    if (playerEl) {
+        playerEl.querySelector(`#${CONTAINER_ID}`)?.remove();
+        playerEl.querySelector(`#${EDITOR_ID}`)?.remove();
+        playerEl.querySelector('.ftl-rerun-zone-form')?.remove();
+        playerEl.querySelector(`.${CHOICE_CLASS}`)?.remove();
+    }
+    const released = onRelease;
+    playerEl = null;
+    videoEl = null;
+    onNavigate = null;
+    currentRoom = null;
+    editing = false;
+    draftPoints = [];
+    isHostValid = null;
+    onRelease = null;
+    released?.();
+}
 
 /**
  * Bind the zones module to a player. Call from the player builder —
@@ -228,8 +351,21 @@ let getRoomStatus = null;
  * @param {Function} [opts.getRoomStatus] - (roomCode) => display string
  *   ("● On Air" / "No Signal — 0:38" / '') for the hover label's
  *   status line; omit to hide the status line
+ * @param {Function} [opts.isHostValid] - () => false once the player
+ *   element has stopped being a player (checked on every layout pass,
+ *   which the ResizeObserver triggers when the element changes size);
+ *   the module then releases itself
+ * @param {Function} [opts.onRelease] - called after the module unbinds
+ *   from this player, so the host can clear its own markers
  */
 export function initZones(player, video, navigate, opts = {}) {
+    // Re-binding to a different host: clean the old one up first, or
+    // its overlay is orphaned inside it.
+    if (playerEl && playerEl !== player) releaseZones();
+    adoptNewDefaults();
+    videoEl?.removeEventListener('loadedmetadata', layoutZones);
+    isHostValid = opts.isHostValid || null;
+    onRelease = opts.onRelease || null;
     playerEl = player;
     videoEl = video;
     onNavigate = navigate;
@@ -267,6 +403,7 @@ export function setZonesRoom(room) {
     currentRoom = room;
     if (editing) setZoneEditing(false);
     renderZones();
+    maybeAskZoneSet();
 }
 
 /**
@@ -278,8 +415,117 @@ export function refreshZones() {
 
 // ── Rendering ───────────────────────────────────────────────────────
 
+function hasZones(seasonZones) {
+    return Object.values(seasonZones || {}).some(list => list?.length);
+}
+
+// Which zone set is showing for a season. Seasons without built-ins
+// only have the one set (the user's zones under CUSTOM_ZONES_KEY).
+function activeZoneSet(season) {
+    return SEASON_ZONES[season] && storage.get(ZONE_SET_KEY, {})[season] === 'own' ? 'own' : 'default';
+}
+
+function setZoneSet(season, set) {
+    const sets = storage.get(ZONE_SET_KEY, {});
+    if (set === 'own') sets[season] = 'own'; else delete sets[season];
+    storage.set(ZONE_SET_KEY, sets);
+    const pending = storage.get(CHOICE_PENDING_KEY, {});
+    if (pending[season]) {
+        delete pending[season];
+        storage.set(CHOICE_PENDING_KEY, pending);
+    }
+}
+
+// Storage key holding the user's zones for the active set
+function userZonesKey() {
+    return activeZoneSet(getSeason()) === 'own' ? OWN_ZONES_KEY : CUSTOM_ZONES_KEY;
+}
+
+/**
+ * Notice seasons that have gained built-in zones since this install
+ * last looked. If the user had already traced that season themselves,
+ * their zones become the season's 'own' set and stay active — nothing
+ * changes on screen — and a one-time choice is queued (maybeAskZoneSet)
+ * so they can pick between theirs and the new defaults.
+ */
+function adoptNewDefaults() {
+    const seen = storage.get(SEEN_DEFAULTS_KEY, LEGACY_DEFAULT_SEASONS);
+    const fresh = Object.keys(SEASON_ZONES).filter(s => !seen.includes(s));
+    if (!fresh.length) return;
+    const allCustom = storage.get(CUSTOM_ZONES_KEY, {});
+    const own = storage.get(OWN_ZONES_KEY, {});
+    const sets = storage.get(ZONE_SET_KEY, {});
+    const pending = storage.get(CHOICE_PENDING_KEY, {});
+    let moved = false;
+    for (const season of fresh) {
+        if (!hasZones(allCustom[season])) continue;
+        own[season] = allCustom[season];
+        delete allCustom[season];
+        sets[season] = 'own';
+        pending[season] = true;
+        moved = true;
+    }
+    if (moved) {
+        // Write the copy before removing the original
+        storage.set(OWN_ZONES_KEY, own);
+        storage.set(ZONE_SET_KEY, sets);
+        storage.set(CHOICE_PENDING_KEY, pending);
+        storage.set(CUSTOM_ZONES_KEY, allCustom);
+    }
+    storage.set(SEEN_DEFAULTS_KEY, [...seen, ...fresh]);
+}
+
+/**
+ * One-time choice for a season whose defaults arrived after the user
+ * had traced their own zones: use the defaults, or keep their own.
+ * Either way both sets are kept and the Zones editor can switch.
+ */
+function maybeAskZoneSet() {
+    if (!playerEl || !currentRoom || !getSetting('rerunClickableZones')) return;
+    const season = getSeason();
+    if (!storage.get(CHOICE_PENDING_KEY, {})[season]) return;
+    if (playerEl.querySelector(`.${CHOICE_CLASS}`)) return;
+
+    const box = document.createElement('div');
+    box.className = CHOICE_CLASS;
+    box.style.cssText = `
+        position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+        display:flex; flex-direction:column; gap:10px; z-index:6; width:320px;
+        background:rgba(15,15,15,0.95); border:1px solid rgba(255,255,255,0.2);
+        border-radius:8px; padding:14px; font-size:13px; color:#eee;
+    `;
+    // Clicks in here must not reach the player underneath
+    box.addEventListener('click', e => e.stopPropagation());
+    const title = document.createElement('div');
+    title.style.fontWeight = 'bold';
+    title.textContent = `Season ${parseInt(season.replace(/^s/, ''), 10) || season} now has default clickable zones`;
+    const body = document.createElement('div');
+    body.textContent = 'You\'ve already traced your own zones for this season. Which would you like to use? '
+        + 'Yours are kept either way — you can switch any time from the Zones button.';
+
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;';
+    const choose = (set) => {
+        setZoneSet(season, set);
+        box.remove();
+        renderZones();
+    };
+    const mineBtn = document.createElement('button');
+    mineBtn.className = 'ftl-rerun-btn';
+    mineBtn.textContent = 'Keep Mine';
+    mineBtn.addEventListener('click', () => choose('own'));
+    const defaultBtn = document.createElement('button');
+    defaultBtn.className = 'ftl-rerun-btn';
+    defaultBtn.textContent = 'Use Defaults';
+    defaultBtn.addEventListener('click', () => choose('default'));
+    row.append(mineBtn, defaultBtn);
+
+    box.append(title, body, row);
+    playerEl.appendChild(box);
+}
+
 function getCustomZones() {
-    return storage.get(CUSTOM_ZONES_KEY, {});
+    return storage.get(userZonesKey(), {});
 }
 
 function getHiddenZones() {
@@ -296,7 +542,8 @@ function getZonesForRoom(room) {
     if (!room || (!editing && !getSetting('rerunClickableZones'))) return [];
     const season = getSeason();
     const hidden = new Set(getHiddenZones()[season]?.[room] || []);
-    const builtIn = (SEASON_ZONES[season]?.[room] || []).filter(z => !hidden.has(zoneKey(z)));
+    const own = activeZoneSet(season) === 'own';
+    const builtIn = own ? [] : (SEASON_ZONES[season]?.[room] || []).filter(z => !hidden.has(zoneKey(z)));
     const custom = (getCustomZones()[season]?.[room] || []).map(z => ({ ...z, custom: true }));
     const zones = [...builtIn, ...custom];
     // Only offer rooms that exist in this season's archive
@@ -450,15 +697,39 @@ function buildEditorToolbar() {
     const copyBtn = document.createElement('button');
     copyBtn.className = 'ftl-rerun-btn';
     copyBtn.textContent = 'Copy JSON';
-    copyBtn.title = 'Copy this season\'s zones (defaults + yours) to the clipboard';
+    copyBtn.title = 'Copy this season\'s zones, as currently shown, to the clipboard';
     copyBtn.addEventListener('click', () => copyZonesJson(copyBtn));
+
+    // Zone set switch — only for a season where the user has their
+    // own full set alongside the built-in defaults
+    const season = getSeason();
+    const own = activeZoneSet(season) === 'own';
+    let setBtn = null;
+    if (SEASON_ZONES[season] && (own || hasZones(storage.get(OWN_ZONES_KEY, {})[season]))) {
+        setBtn = document.createElement('button');
+        setBtn.className = 'ftl-rerun-btn';
+        setBtn.textContent = own ? 'Use Default Zones' : 'Use My Zones';
+        setBtn.title = own
+            ? 'Showing the zones you traced. Switch to the built-in default zones (yours are kept)'
+            : 'Showing the built-in default zones. Switch to the zones you traced';
+        setBtn.addEventListener('click', () => {
+            setZoneSet(season, own ? 'default' : 'own');
+            playerEl?.querySelector(`.${CHOICE_CLASS}`)?.remove();
+            setZoneEditing(true); // rebuild the toolbar for the other set
+        });
+    }
 
     const resetBtn = document.createElement('button');
     resetBtn.className = 'ftl-rerun-btn';
-    resetBtn.textContent = 'Reset Room';
-    resetBtn.title = 'Restore this room\'s default zones and delete your custom ones';
+    resetBtn.textContent = own ? 'Clear Room' : 'Reset Room';
+    resetBtn.title = own
+        ? 'Delete the zones you traced for this room'
+        : 'Restore this room\'s default zones and delete your custom ones';
     resetBtn.addEventListener('click', () => {
-        if (confirm(`Reset ${archives.formatRoomLabel(currentRoom)} to its default zones? Your custom zones for this room will be deleted.`)) {
+        const roomLabel = archives.formatRoomLabel(currentRoom);
+        if (confirm(own
+            ? `Delete the zones you traced for ${roomLabel}?`
+            : `Reset ${roomLabel} to its default zones? Your custom zones for this room will be deleted.`)) {
             resetRoomZones();
             renderZones();
         }
@@ -469,7 +740,7 @@ function buildEditorToolbar() {
     doneBtn.textContent = 'Done';
     doneBtn.addEventListener('click', () => setZoneEditing(false));
 
-    toolbar.append(hint, copyBtn, resetBtn, doneBtn);
+    toolbar.append(hint, ...(setBtn ? [setBtn] : []), copyBtn, resetBtn, doneBtn);
     playerEl.appendChild(toolbar);
 }
 
@@ -644,7 +915,7 @@ function saveCustomZone(points, target) {
     custom[season] = custom[season] || {};
     custom[season][currentRoom] = custom[season][currentRoom] || [];
     custom[season][currentRoom].push({ points, target });
-    storage.set(CUSTOM_ZONES_KEY, custom);
+    storage.set(userZonesKey(), custom);
 }
 
 function deleteCustomZone(zone) {
@@ -654,7 +925,7 @@ function deleteCustomZone(zone) {
     if (!list) return;
     const key = zoneKey(zone);
     custom[season][currentRoom] = list.filter(z => zoneKey(z) !== key);
-    storage.set(CUSTOM_ZONES_KEY, custom);
+    storage.set(userZonesKey(), custom);
 }
 
 function hideBuiltInZone(zone) {
@@ -680,14 +951,14 @@ function resetRoomZones() {
     const custom = getCustomZones();
     if (custom[season]?.[currentRoom]) {
         delete custom[season][currentRoom];
-        storage.set(CUSTOM_ZONES_KEY, custom);
+        storage.set(userZonesKey(), custom);
     }
 }
 
 function copyZonesJson(button) {
     const season = getSeason();
     const merged = {};
-    const builtIn = SEASON_ZONES[season] || {};
+    const builtIn = activeZoneSet(season) === 'own' ? {} : (SEASON_ZONES[season] || {});
     const custom = getCustomZones()[season] || {};
     const hidden = getHiddenZones()[season] || {};
     for (const room of new Set([...Object.keys(builtIn), ...Object.keys(custom)])) {
@@ -713,6 +984,7 @@ function copyZonesJson(button) {
  */
 function layoutZones() {
     if (!playerEl) return;
+    if (isHostValid && !isHostValid()) { releaseZones(); return; }
     const wrapper = playerEl.querySelector(`#${CONTAINER_ID}`);
     if (!wrapper) return;
     // Layout metrics, NOT getBoundingClientRect(): the site animates

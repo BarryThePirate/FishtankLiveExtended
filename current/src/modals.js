@@ -23,10 +23,10 @@ import { archives } from '../../ftl-ext-sdk/src/index.js';
 import {
     loadSeasonData, getSeasonDays, dayTimeToVirtualMs, setAnchor, clearAnchor,
     virtualNow, virtualMsToDayNumber, isRerunActive, isPaused, formatClock,
-    changeSeason, AVAILABLE_SEASONS,
+    changeSeason, getAvailableSeasons, refreshAvailableSeasons,
 } from './rerun.js';
 import { openRerunOverlay, closeRerunOverlay, watchShareCode } from './rerun-ui.js';
-import { tryInjectRerunPanel, removeRerunPanel } from './rerun-panel.js';
+import { tryInjectRerunPanel, removeRerunPanel, setRerunSettingsOpener } from './rerun-panel.js';
 import { refreshZones } from './rerun-zones.js';
 
 let currentUsername = null;
@@ -338,6 +338,8 @@ export function openSettingsModal() {
     openSettingsModalInternal();
 }
 
+setRerunSettingsOpener(() => openSettingsModalToTab('rerun'));
+
 export function openSettingsModalToTab(tabName, logType = null) {
     pendingTab = tabName;
     pendingLog = logType;
@@ -501,9 +503,7 @@ function buildSettingsContent(modal) {
                 <div class="text-sm font-medium mb-1 opacity-75">Start Point</div>
                 <div class="text-xs opacity-40 mb-2">Pick a season, day, and time (show time, US Eastern). The re-run plays forward from there in real time.</div>
                 <select data-ftl-rerun-season class="font-regular text-md leading-none w-full h-[32px] p-1 mb-1 shadow-md shadow-dark/15 rounded-md bg-gradient-to-t border-1 text-light-text text-shadow-input focus:shadow-lg focus-visible:outline-1 focus-visible:outline-tertiary from-dark-500 via-dark-500 to-dark-600 border-light/50 outline-1 outline-dark/25">
-                    ${AVAILABLE_SEASONS.map(s =>
-        `<option class="bg-dark text-light-text" value="${s.value}" ${getSetting('rerunSeason') === s.value ? 'selected' : ''}>${s.label}</option>`
-    ).join('')}
+                    ${seasonOptionsHtml()}
                 </select>
                 <div class="flex gap-1 items-center">
                     <select data-ftl-rerun-day class="font-regular text-md leading-none w-full h-[32px] p-1 shadow-md shadow-dark/15 rounded-md bg-gradient-to-t border-1 text-light-text text-shadow-input focus:shadow-lg focus-visible:outline-1 focus-visible:outline-tertiary from-dark-500 via-dark-500 to-dark-600 border-light/50 outline-1 outline-dark/25">
@@ -903,6 +903,12 @@ function wireUpWordFilters(contentArea) {
 // Start Point time picker while the settings modal is open.
 let refreshRerunClockMode = null;
 
+function seasonOptionsHtml() {
+    return getAvailableSeasons().map(s =>
+        `<option class="bg-dark text-light-text" value="${s.value}" ${getSetting('rerunSeason') === s.value ? 'selected' : ''}>${s.label}</option>`
+    ).join('');
+}
+
 function wireUpRerun(contentArea) {
     const seasonSelect = contentArea.querySelector('[data-ftl-rerun-season]');
     const daySelect = contentArea.querySelector('[data-ftl-rerun-day]');
@@ -983,6 +989,12 @@ function wireUpRerun(contentArea) {
         });
     }
     populateDays();
+
+    // The season list comes from the site's API; the markup above was
+    // built from the last saved list, so rebuild only if it changed.
+    refreshAvailableSeasons().then((changed) => {
+        if (changed && seasonSelect?.isConnected) seasonSelect.innerHTML = seasonOptionsHtml();
+    });
 
     // Switching season clears the anchor (day/time don't carry over)
     // and closes any open player until a new start point is picked.

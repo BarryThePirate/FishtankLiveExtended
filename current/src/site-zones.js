@@ -17,7 +17,7 @@
 
 import { getSetting } from './settings.js';
 import { archives } from '../../ftl-ext-sdk/src/index.js';
-import { initZones, setZonesRoom } from './rerun-zones.js';
+import { initZones, setZonesRoom, releaseZones } from './rerun-zones.js';
 
 const THUMB_PATH = '/archive-thumbnails/primary/';
 
@@ -128,20 +128,32 @@ export function tryInjectSiteZones() {
     // The personal re-run overlay owns the zones module while open.
     if (document.getElementById('ftl-rerun-overlay')) return;
     const cam = findFocusedCamera();
-    if (!cam) return;
+    // Nothing focused any more: the element we were bound to has gone
+    // back to being a grid tile, so take our zones out of it.
+    if (!cam) { if (boundRoot) releaseZones(); return; }
     const info = detectSeasonRoom(cam);
     if (!info) return;
     const state = `${info.room}:${cam.video ? 'v' : 'n'}`;
     if (boundRoot === cam.root
         && (cam.root.dataset.ftlZones === state
             || cam.root.dataset.ftlZones === `${info.room}:v`)) return;
-    cam.root.dataset.ftlZones = state;
-    boundRoot = cam.root;
+    const root = cam.root;
+    root.dataset.ftlZones = state;
+    boundRoot = root;
     ensureRooms(info.season);
     initZones(cam.root, cam.video, navigate, {
         getSeason: () => info.season,
         getRooms: () => (roomsSeason === info.season ? roomsCache : []),
         buttonMount: findControlsMount(),
+        // The focused camera is the grid tile's own element, promoted
+        // into a fixed wrapper. Unfocusing (back button, Esc, switching
+        // room) drops it back into the grid and resizes it, which is
+        // when this gets checked.
+        isHostValid: () => !!root.closest('div.fixed'),
+        onRelease: () => {
+            delete root.dataset.ftlZones;
+            if (boundRoot === root) boundRoot = null;
+        },
     });
     setZonesRoom(info.room);
 }
