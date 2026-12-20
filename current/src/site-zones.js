@@ -47,6 +47,26 @@ function parseVideoSrc(src) {
 }
 
 /**
+ * Current footage time (ms, archive timestamp frame) for the focused
+ * camera: the playing chunk's start (from its file name) plus the
+ * playback position. A No Signal room has no video, so fall back to
+ * any grid thumbnail — its URL carries a video id and a 5-second frame
+ * number, and every camera is at the same moment. Null if unknown.
+ */
+function footageTime(root) {
+    const video = root.querySelector('video');
+    const file = (video?.currentSrc || video?.src || '').match(/\/([^/?]+)\.mp4/);
+    const parsed = file && archives.parseVideoId(file[1]);
+    if (parsed) return archives.parseShowTime(parsed.startsAt) + (video.currentTime || 0) * 1000;
+    for (const img of document.querySelectorAll(`img[src*="${THUMB_PATH}"]`)) {
+        const m = img.src.match(/\/([^/]+)\/(\d+)\.jpg/);
+        const thumb = m && archives.parseVideoId(m[1]);
+        if (thumb) return archives.parseShowTime(thumb.startsAt) + Number(m[2]) * 5000;
+    }
+    return null;
+}
+
+/**
  * The focused site camera: its content root (a bg-dark-800 div — the
  * same element the video letterboxes inside) promoted into the site's
  * fixed player wrapper. Unfocused grid tiles share the markup but stay
@@ -97,6 +117,19 @@ function findTileButton(room) {
     return null;
 }
 
+/**
+ * Status line for a zone's hover label, read off the site's own grid:
+ * a tile showing a thumbnail is on air, a tile without one is the
+ * static No Signal tile. '' when the room has no tile to judge by.
+ * (The site's tiles carry no countdown, so unlike the personal re-run
+ * there's no time-until-back here.)
+ */
+function roomStatus(room) {
+    const btn = findTileButton(room);
+    if (!btn) return '';
+    return btn.querySelector(`img[src*="${THUMB_PATH}"]`) ? '● On Air' : 'No Signal';
+}
+
 function navigate(room) {
     const btn = findTileButton(room);
     if (!btn) return;
@@ -144,6 +177,10 @@ export function tryInjectSiteZones() {
     initZones(cam.root, cam.video, navigate, {
         getSeason: () => info.season,
         getRooms: () => (roomsSeason === info.season ? roomsCache : []),
+        getTime: () => footageTime(root),
+        getRoomStatus: roomStatus,
+        // A No Signal room renders no <video> in the site's player
+        isOffAir: () => !root.querySelector('video'),
         buttonMount: findControlsMount(),
         // The focused camera is the grid tile's own element, promoted
         // into a fixed wrapper. Unfocusing (back button, Esc, switching

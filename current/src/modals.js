@@ -204,11 +204,20 @@ let ircSavedPanelStyle = null;
 let ircSavedChild1Style = null;
 
 export function toggleIrcMode() {
-    ircActive = !ircActive;
+    // The chat panel is the fixed container around #chat-input. Find it
+    // from the input rather than by its position classes, which the
+    // site changes.
+    const panel = document.getElementById('chat-input')?.closest('.fixed')
+        || document.querySelector('.fixed.bottom-0.right-0');
+    if (!panel) return;
+    // Element whose z-index lifts the chat above everything. The panel
+    // used to sit inside a .relative wrapper that formed the stacking
+    // context; it's now a direct child of <body>, so it's the panel
+    // itself. Never require the wrapper — that silently broke the toggle.
+    const parent = panel.closest('.relative') || panel;
 
-    const panel = document.querySelector('.fixed.bottom-0.right-0');
-    const parent = panel?.closest('.relative');
-    if (!panel || !parent) return;
+    // Only flip state once we know we can act on it
+    ircActive = !ircActive;
 
     // The chat box is the panel child that contains #chat-input. The site
     // used to put a floorplan/house-map element above it (panel.children[0]),
@@ -251,7 +260,9 @@ export function toggleIrcMode() {
         mapAbove?.style.removeProperty('display');
         mapInChat?.style.removeProperty('display');
 
-        // Restore original styles
+        // Restore original styles (before the z-index handling below:
+        // when the panel is its own stacking element this also drops
+        // the z-index we set on it)
         panel.style.cssText = ircSavedPanelStyle || '';
         chatBox.style.cssText = ircSavedChild1Style || '';
 

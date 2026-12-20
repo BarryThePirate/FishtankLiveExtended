@@ -15495,6 +15495,16 @@
     // ── Zone data ───────────────────────────────────────────────────────
     // Keyed by season → room code → zones. points are [x, y] percentages
     // of the video frame; target is the room code to switch to.
+    //
+    // A camera that was moved mid-season can have its zones split into
+    // periods instead of one flat list:
+    //   'living-room': [
+    //       { zones: [ ...zones from the start of the season... ] },
+    //       { from: '2023-12-19T05:00:00', zones: [ ...zones after the move... ] },
+    //   ],
+    // `from` is footage time in the archive's own timestamp frame (the one
+    // in video file names), periods are in time order, and the first
+    // period needs no `from`. See builtInZones().
 
     const SEASON_ZONES = {
         s01: {
@@ -15549,10 +15559,19 @@
         },
         // s02 zones traced by BarryThePirate with the built-in zone editor.
         s02: {
+            // Camera was re-aimed at the start of Day 2 (house-time midnight
+            // Dec 19 = 05:00 in the archive's UTC stamps).
             'living-room': [
-                { points: [[13.95, 42.755], [21.061, 37.211], [20.678, 34.196], [19.967, 32.64], [19.201, 24.957], [17.943, 11.439], [17.287, 0.353], [9.19, 0.353], [10.449, 15.232], [12.473, 34.78], [13.239, 39.059]], target: 'lounge' },
-                { points: [[45.952, 23.11], [45.952, 20.484], [45.569, 19.998], [45.46, 13.19], [45.295, 4.729], [45.35, 0.158], [40.7, 0.158], [40.755, 7.841], [40.919, 18.539], [41.028, 23.304], [41.302, 25.638]], target: 'lounge' },
-                { points: [[81.565, 99.745], [86.269, 88.172], [89.059, 80.1], [93.654, 64.734], [97.812, 46.742], [99.836, 36.628], [99.781, 99.647]], target: 'hallway-downstairs' },
+                { zones: [
+                    { points: [[13.95, 42.755], [21.061, 37.211], [20.678, 34.196], [19.967, 32.64], [19.201, 24.957], [17.943, 11.439], [17.287, 0.353], [9.19, 0.353], [10.449, 15.232], [12.473, 34.78], [13.239, 39.059]], target: 'lounge' },
+                    { points: [[45.952, 23.11], [45.952, 20.484], [45.569, 19.998], [45.46, 13.19], [45.295, 4.729], [45.35, 0.158], [40.7, 0.158], [40.755, 7.841], [40.919, 18.539], [41.028, 23.304], [41.302, 25.638]], target: 'lounge' },
+                    { points: [[81.565, 99.745], [86.269, 88.172], [89.059, 80.1], [93.654, 64.734], [97.812, 46.742], [99.836, 36.628], [99.781, 99.647]], target: 'hallway-downstairs' },
+                ] },
+                { from: '2023-12-19T05:00:00', zones: [
+                    { points: [[81.565, 99.745], [86.269, 88.172], [89.059, 80.1], [93.654, 64.734], [97.812, 46.742], [99.836, 36.628], [99.781, 99.647]], target: 'hallway-downstairs' },
+                    { points: [[45.733, 36.142], [45.842, 33.321], [45.295, 32.446], [45.295, 0.547], [40.591, 0.45], [40.591, 16.205], [40.755, 28.556], [41.028, 37.114], [42.013, 38.476]], target: 'lounge' },
+                    { points: [[20.788, 49.368], [20.842, 46.159], [19.803, 44.602], [17.615, 5.896], [9.19, 9.689], [9.956, 23.985], [12.582, 45.186], [13.84, 53.55]], target: 'lounge' },
+                ] },
             ],
             'lounge': [
                 { points: [[99.891, 48.784], [89.004, 81.558], [99.836, 79.613]], target: 'kitchen' },
@@ -15573,7 +15592,7 @@
             ],
             'hallway-upstairs': [
                 { points: [[77.899, 99.55], [82.659, 88.561], [86.926, 74.751], [92.998, 50.438], [97.648, 19.025], [98.359, 19.414], [99.945, 25.346], [99.836, 99.356]], target: 'bedroom-3' },
-                { points: [[8.37, 50.34], [15.153, 44.019], [13.239, 30.306], [11.816, 19.609], [10.832, 5.604], [7.276, 7.549], [3.337, 11.05], [4.431, 24.179], [7.276, 45.381]], target: 'bedroom-1' },
+                { points: [[14.989, 43.824], [13.074, 30.306], [11.488, 16.496], [10.886, 8.619], [10.777, 5.118], [2.845, 11.05], [3.556, 20.776], [4.486, 29.139], [6.291, 40.226], [8.26, 50.535]], target: 'bedroom-1' },
                 { points: [[37.363, 44.797], [35.996, 0.742], [44.475, 0.839], [44.803, 25.249], [45.733, 52.674]], target: 'hallway-downstairs' },
                 { points: [[54.267, 95.952], [55.306, 70.569], [56.236, 47.812], [56.838, 16.788], [56.947, 3.854], [70.624, 9.105], [83.151, 14.454], [92.888, 21.165], [89.497, 46.548], [85.339, 65.998], [80.033, 84.768], [76.696, 94.299], [74.234, 99.939], [57.495, 99.647]], target: 'upstairs-bathroom' },
                 { points: [[46.061, 57.926], [51.204, 63.178], [51.039, 40.615], [50.93, 16.399], [51.094, 0.45], [45.077, 0.644], [45.295, 11.148], [45.295, 25.444], [45.569, 37.6]], target: 'attic' },
@@ -15751,6 +15770,15 @@
     let getSeason = () => getSetting('rerunSeason');
     let getRooms = getSeasonRooms;
     let getRoomStatus = null;
+    // () => current footage time (ms, archive timestamp frame) or null if
+    // unknown — picks which period of a room's built-in zones applies
+    let getTime = virtualNow;
+    let renderedPeriod = -1; // period index the current render was built from
+    // () => true while the room being watched is off air (No Signal). Its
+    // zones are then shown permanently instead of only on hover, so the
+    // house can still be navigated from a dead camera.
+    let isOffAir = null;
+    let renderedRevealed = false; // whether the current render shows zones permanently
     let isHostValid = null;
     let onRelease = null;
 
@@ -15766,6 +15794,7 @@
         resizeObserver?.disconnect();
         resizeObserver = null;
         videoEl$1?.removeEventListener('loadedmetadata', layoutZones);
+        videoEl$1?.removeEventListener('timeupdate', checkZonePeriod);
         if (playerEl$1) {
             playerEl$1.querySelector(`#${CONTAINER_ID}`)?.remove();
             playerEl$1.querySelector(`#${EDITOR_ID}`)?.remove();
@@ -15803,6 +15832,13 @@
      * @param {Function} [opts.getRoomStatus] - (roomCode) => display string
      *   ("● On Air" / "No Signal — 0:38" / '') for the hover label's
      *   status line; omit to hide the status line
+     * @param {Function} [opts.getTime] - () => current footage time in ms
+     *   (archive timestamp frame) or null; defaults to the personal
+     *   re-run's clock. Selects the period for rooms whose built-in zones
+     *   change mid-season
+     * @param {Function} [opts.isOffAir] - () => true while the room being
+     *   watched has no signal; its zones are then drawn permanently
+     *   visible rather than hover-only
      * @param {Function} [opts.isHostValid] - () => false once the player
      *   element has stopped being a player (checked on every layout pass,
      *   which the ResizeObserver triggers when the element changes size);
@@ -15816,6 +15852,7 @@
         if (playerEl$1 && playerEl$1 !== player) releaseZones();
         adoptNewDefaults();
         videoEl$1?.removeEventListener('loadedmetadata', layoutZones);
+        videoEl$1?.removeEventListener('timeupdate', checkZonePeriod);
         isHostValid = opts.isHostValid || null;
         onRelease = opts.onRelease || null;
         playerEl$1 = player;
@@ -15824,9 +15861,13 @@
         getSeason = opts.getSeason || (() => getSetting('rerunSeason'));
         getRooms = opts.getRooms || getSeasonRooms;
         getRoomStatus = opts.getRoomStatus || null;
+        getTime = opts.getTime || virtualNow;
+        isOffAir = opts.isOffAir || null;
         editing = false;
         draftPoints = [];
         videoEl$1?.addEventListener('loadedmetadata', layoutZones);
+        // Playback crossing into a room's next zone period swaps the zones
+        videoEl$1?.addEventListener('timeupdate', checkZonePeriod);
         resizeObserver?.disconnect();
         resizeObserver = new ResizeObserver(layoutZones);
         resizeObserver.observe(playerEl$1);
@@ -15990,12 +16031,42 @@
         return JSON.stringify({ points: zone.points, target: zone.target });
     }
 
+    // Which period of a room's built-in entry applies right now: -1 for a
+    // plain (unsplit) list, else the last period that has started. With
+    // the time unknown, the first period.
+    function periodIndex(entry) {
+        if (!entry?.length || !entry[0].zones) return -1;
+        const now = getTime();
+        let index = 0;
+        if (now != null) {
+            entry.forEach((period, i) => {
+                if (period.from && parseShowTime(period.from) <= now) index = i;
+            });
+        }
+        return index;
+    }
+
+    // The built-in zones for a room at the current footage time
+    function builtInZones(season, room) {
+        const entry = SEASON_ZONES[season]?.[room] || [];
+        const index = periodIndex(entry);
+        return index < 0 ? entry : entry[index].zones;
+    }
+
+    // Re-render if the footage has moved into a different zone period, or
+    // the watched room has gone off air / come back
+    function checkZonePeriod() {
+        if (!playerEl$1 || !currentRoom || editing) return;
+        if (periodIndex(SEASON_ZONES[getSeason()]?.[currentRoom]) !== renderedPeriod
+            || !!isOffAir?.() !== renderedRevealed) renderZones();
+    }
+
     function getZonesForRoom(room) {
         if (!room || (!editing && !getSetting('rerunClickableZones'))) return [];
         const season = getSeason();
         const hidden = new Set(getHiddenZones()[season]?.[room] || []);
         const own = activeZoneSet(season) === 'own';
-        const builtIn = own ? [] : (SEASON_ZONES[season]?.[room] || []).filter(z => !hidden.has(zoneKey(z)));
+        const builtIn = own ? [] : builtInZones(season, room).filter(z => !hidden.has(zoneKey(z)));
         const custom = (getCustomZones()[season]?.[room] || []).map(z => ({ ...z, custom: true }));
         const zones = [...builtIn, ...custom];
         // Only offer rooms that exist in this season's archive
@@ -16006,6 +16077,9 @@
     function renderZones() {
         if (!playerEl$1) return;
         playerEl$1.querySelector(`#${CONTAINER_ID}`)?.remove();
+        renderedPeriod = periodIndex(SEASON_ZONES[getSeason()]?.[currentRoom]);
+        renderedRevealed = !!isOffAir?.();
+        const revealed = renderedRevealed && !editing;
         const zones = getZonesForRoom(currentRoom);
         if (!zones.length && !editing) return;
 
@@ -16061,16 +16135,24 @@
                 label.style.opacity = '1';
                 group.style.pointerEvents = 'none';
             } else {
+                // Off-air room: zones and labels stay visible (a little
+                // dimmer than the hover highlight) so there's something to
+                // click on the No Signal screen
+                const rest = () => {
+                    polygon.style.fill = revealed ? 'rgba(216,183,74,0.06)' : 'transparent';
+                    polygon.style.stroke = revealed ? 'rgba(216,183,74,0.3)' : 'transparent';
+                    label.style.opacity = revealed ? '0.85' : '0';
+                };
+                rest();
                 group.addEventListener('mouseenter', () => {
+                    // Hosts without a clock tick (the site's player) only
+                    // get fresh statuses here
+                    updateZoneStatuses();
                     polygon.style.fill = 'rgba(216,183,74,0.12)';
                     polygon.style.stroke = 'rgba(216,183,74,0.5)';
                     label.style.opacity = '1';
                 });
-                group.addEventListener('mouseleave', () => {
-                    polygon.style.fill = 'transparent';
-                    polygon.style.stroke = 'transparent';
-                    label.style.opacity = '0';
-                });
+                group.addEventListener('mouseleave', rest);
                 group.addEventListener('click', (e) => {
                     e.stopPropagation();
                     onNavigate?.(zone.target);
@@ -16092,16 +16174,19 @@
     /**
      * Refresh the status line under each zone label ("● On Air" or a No
      * Signal countdown, matching the grid tiles). Called by the host on
-     * its 1s clock tick; no-ops when the host didn't supply a status
-     * source (e.g. the site's own player).
+     * its 1s clock tick and whenever a zone is hovered; no-ops when the
+     * host didn't supply a status source.
      */
     function updateZoneStatuses() {
+        checkZonePeriod();
         if (!getRoomStatus || !playerEl$1) return;
         for (const el of playerEl$1.querySelectorAll('.ftl-rerun-zone-status')) {
             const text = getRoomStatus(el.dataset.room) || '';
             if (el.textContent !== text) el.textContent = text;
             el.style.display = text ? '' : 'none';
             el.classList.toggle('on-air', text.startsWith('●'));
+            // Inline too: the .on-air colour rule only exists inside our overlay
+            el.style.color = text.startsWith('●') ? '#4ade80' : '';
         }
     }
 
@@ -16410,7 +16495,11 @@
     function copyZonesJson(button) {
         const season = getSeason();
         const merged = {};
-        const builtIn = activeZoneSet(season) === 'own' ? {} : (SEASON_ZONES[season] || {});
+        // Built-ins as they apply at the current footage time
+        const builtIn = {};
+        if (activeZoneSet(season) !== 'own') {
+            for (const room of Object.keys(SEASON_ZONES[season] || {})) builtIn[room] = builtInZones(season, room);
+        }
         const custom = getCustomZones()[season] || {};
         const hidden = getHiddenZones()[season] || {};
         for (const room of new Set([...Object.keys(builtIn), ...Object.keys(custom)])) {
@@ -17544,6 +17633,7 @@
         // labels carry the same on-air/countdown status as the grid tiles
         initZones(playerEl, videoEl, (room) => focusRoom(room), {
             getRoomStatus: zoneStatusText,
+            isOffAir: () => !!focusedRoom && zoneStatusText(focusedRoom).startsWith('No Signal'),
         });
     }
 
@@ -18263,11 +18353,20 @@
     let ircSavedChild1Style = null;
 
     function toggleIrcMode() {
-        ircActive = !ircActive;
+        // The chat panel is the fixed container around #chat-input. Find it
+        // from the input rather than by its position classes, which the
+        // site changes.
+        const panel = document.getElementById('chat-input')?.closest('.fixed')
+            || document.querySelector('.fixed.bottom-0.right-0');
+        if (!panel) return;
+        // Element whose z-index lifts the chat above everything. The panel
+        // used to sit inside a .relative wrapper that formed the stacking
+        // context; it's now a direct child of <body>, so it's the panel
+        // itself. Never require the wrapper — that silently broke the toggle.
+        const parent = panel.closest('.relative') || panel;
 
-        const panel = document.querySelector('.fixed.bottom-0.right-0');
-        const parent = panel?.closest('.relative');
-        if (!panel || !parent) return;
+        // Only flip state once we know we can act on it
+        ircActive = !ircActive;
 
         // The chat box is the panel child that contains #chat-input. The site
         // used to put a floorplan/house-map element above it (panel.children[0]),
@@ -18310,7 +18409,9 @@
             mapAbove?.style.removeProperty('display');
             mapInChat?.style.removeProperty('display');
 
-            // Restore original styles
+            // Restore original styles (before the z-index handling below:
+            // when the panel is its own stacking element this also drops
+            // the z-index we set on it)
             panel.style.cssText = ircSavedPanelStyle || '';
             chatBox.style.cssText = ircSavedChild1Style || '';
 
@@ -19349,6 +19450,26 @@
     }
 
     /**
+     * Current footage time (ms, archive timestamp frame) for the focused
+     * camera: the playing chunk's start (from its file name) plus the
+     * playback position. A No Signal room has no video, so fall back to
+     * any grid thumbnail — its URL carries a video id and a 5-second frame
+     * number, and every camera is at the same moment. Null if unknown.
+     */
+    function footageTime(root) {
+        const video = root.querySelector('video');
+        const file = (video?.currentSrc || video?.src || '').match(/\/([^/?]+)\.mp4/);
+        const parsed = file && parseVideoId(file[1]);
+        if (parsed) return parseShowTime(parsed.startsAt) + (video.currentTime || 0) * 1000;
+        for (const img of document.querySelectorAll(`img[src*="${THUMB_PATH}"]`)) {
+            const m = img.src.match(/\/([^/]+)\/(\d+)\.jpg/);
+            const thumb = m && parseVideoId(m[1]);
+            if (thumb) return parseShowTime(thumb.startsAt) + Number(m[2]) * 5000;
+        }
+        return null;
+    }
+
+    /**
      * The focused site camera: its content root (a bg-dark-800 div — the
      * same element the video letterboxes inside) promoted into the site's
      * fixed player wrapper. Unfocused grid tiles share the markup but stay
@@ -19399,6 +19520,19 @@
         return null;
     }
 
+    /**
+     * Status line for a zone's hover label, read off the site's own grid:
+     * a tile showing a thumbnail is on air, a tile without one is the
+     * static No Signal tile. '' when the room has no tile to judge by.
+     * (The site's tiles carry no countdown, so unlike the personal re-run
+     * there's no time-until-back here.)
+     */
+    function roomStatus(room) {
+        const btn = findTileButton(room);
+        if (!btn) return '';
+        return btn.querySelector(`img[src*="${THUMB_PATH}"]`) ? '● On Air' : 'No Signal';
+    }
+
     function navigate(room) {
         const btn = findTileButton(room);
         if (!btn) return;
@@ -19446,6 +19580,10 @@
         initZones(cam.root, cam.video, navigate, {
             getSeason: () => info.season,
             getRooms: () => (roomsSeason === info.season ? roomsCache : []),
+            getTime: () => footageTime(root),
+            getRoomStatus: roomStatus,
+            // A No Signal room renders no <video> in the site's player
+            isOffAir: () => !root.querySelector('video'),
             buttonMount: findControlsMount(),
             // The focused camera is the grid tile's own element, promoted
             // into a fixed wrapper. Unfocusing (back button, Esc, switching
@@ -20095,7 +20233,7 @@
         // ── Startup toast ───────────────────────────────────────────────
 
         notify('FTL Extended loaded!', {
-            description: 'v2.4.2',
+            description: 'v2.4.3',
             type: 'success',
             duration: 3000,
         });

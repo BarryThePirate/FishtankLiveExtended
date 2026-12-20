@@ -1099,6 +1099,7 @@ function buildPlayer() {
     // labels carry the same on-air/countdown status as the grid tiles
     initZones(playerEl, videoEl, (room) => focusRoom(room), {
         getRoomStatus: zoneStatusText,
+        isOffAir: () => !!focusedRoom && zoneStatusText(focusedRoom).startsWith('No Signal'),
     });
 }
 
