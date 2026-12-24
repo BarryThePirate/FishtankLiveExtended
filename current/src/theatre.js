@@ -42,6 +42,7 @@ let savedChatStyles = {};
 let savedChatParentZIndex = '';
 let theatreButtonListener = null;
 let playerObserver = null;
+let swapObserver = null;
 
 /**
  * Find the video player's outermost container.
@@ -76,6 +77,11 @@ function findVideoContainer() {
         const wrap = v.closest('.fixed');
         if (wrap) return wrap;
     }
+    // A No Signal archive camera renders no <video>; match the focused
+    // tile's structure instead (fixed wrapper > button > motion div >
+    // camera root).
+    const cam = document.querySelector('div.fixed > button > div > div.bg-dark-800');
+    if (cam && !cam.closest('[data-ftl-sdk]')) return cam.closest('div.fixed');
     return null;
 }
 
@@ -280,6 +286,50 @@ function watchPlayerRemoval() {
 }
 
 /**
+ * Follow the site's archive player from camera to camera.
+ *
+ * Every archive grid tile has its own wrapper, and the site focuses a
+ * camera by giving that tile's wrapper its fixed player classes. So
+ * switching rooms (e.g. via a clickable zone) moves the player to a
+ * different element: the one we styled drops back into the grid still
+ * wearing the theatre layout, and the new one sits under our backdrop.
+ * Watch the styled wrapper's class and, when it stops being the player,
+ * hand the theatre layout over to whichever wrapper took its place.
+ *
+ * Scoped to the one wrapper's class attribute; lives only while theatre
+ * is active on an archive camera.
+ */
+function watchPlayerSwap() {
+    swapObserver?.disconnect();
+    swapObserver = null;
+    if (!videoContainer?.classList.contains('fixed')) return;
+    if (videoContainer.id === 'ftl-rerun-overlay') return;
+    if (videoContainer.querySelector('#live-stream-player')) return;
+
+    swapObserver = new MutationObserver(() => {
+        if (!videoContainer || videoContainer.classList.contains('fixed')) return;
+        swapObserver.disconnect();
+        swapObserver = null;
+        // Back to being a grid tile: strip our layout but leave its
+        // class list alone — the site has already rewritten it.
+        const stale = videoContainer;
+        stale.style.cssText = savedVideoStyles.cssText;
+        stale.classList.remove('ftl-theatre-video');
+        videoContainer = null;
+        const next = findVideoContainer();
+        if (!next || next === stale) { exitTheatre(); return; }
+        videoContainer = next;
+        savedVideoStyles = saveStyles(next);
+        styleVideoForTheatre();
+        // Snap into place rather than animating in from the site's
+        // geometry (the next chat toggle rewrites this away).
+        next.style.transition = 'none';
+        watchPlayerSwap();
+    });
+    swapObserver.observe(videoContainer, { attributes: true, attributeFilter: ['class'] });
+}
+
+/**
  * Apply theatre layout to video container.
  */
 function styleVideoForTheatre() {
@@ -422,6 +472,7 @@ export function enterTheatre() {
 
     updateLayout();
     watchPlayerRemoval();
+    watchPlayerSwap();
 
     active = true;
 }
@@ -437,6 +488,8 @@ export function exitTheatre() {
         playerObserver.disconnect();
         playerObserver = null;
     }
+    swapObserver?.disconnect();
+    swapObserver = null;
 
     // Exit browser fullscreen if active
     if (document.fullscreenElement) {
